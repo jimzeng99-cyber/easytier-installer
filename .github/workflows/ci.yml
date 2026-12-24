@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ShellCheck (Linux)
+        if: runner.os == 'Linux'
+        run: shellcheck easytier-manager.sh install.sh install-et-shortcut.sh tests/run_tests.sh
+
+      - name: Run automated test suite
+        run: bash tests/run_tests.sh
