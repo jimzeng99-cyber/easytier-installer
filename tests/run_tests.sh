@@ -71,7 +71,7 @@ ET_ROOT_PREFIX="$ROOT_A" bash "${PROJECT_ROOT}/install.sh" --no-menu --proxy "ht
 
 VER_OUT="$(ET_ROOT_PREFIX="$ROOT_A" "${ROOT_A}/usr/local/bin/et" version)"
 case "$VER_OUT" in
-  *"easytier-manager: v1.0.0"*) ;;
+  *"easytier-manager: v1.1.0"*) ;;
   *) fail "Unexpected version output: ${VER_OUT}" ;;
 esac
 pass "install.sh bootstrap creates working et / ET shortcuts and persists proxy"
@@ -171,16 +171,46 @@ else
 fi
 assert_eq "600" "$PERM" "config.toml permission mode"
 
-# Reject invalid IPv4 & invalid peer scheme
+# Reject invalid IPv4, invalid peer scheme, and invalid SOCKS5 port
 if ET_ROOT_PREFIX="$ROOT_A" "$ET_CMD" setup --name "x" --secret "y" --ipv4 "999.1.1.1" --no-start >/dev/null 2>&1; then
   fail "Invalid IPv4 should fail validation"
 fi
 if ET_ROOT_PREFIX="$ROOT_A" "$ET_CMD" setup --name "x" --secret "y" --peer "http://1.2.3.4:11010" --no-start >/dev/null 2>&1; then
   fail "Invalid peer URI scheme should fail validation"
 fi
+if ET_ROOT_PREFIX="$ROOT_A" "$ET_CMD" setup --name "x" --secret "y" --socks5 "70000" --no-start >/dev/null 2>&1; then
+  fail "Invalid SOCKS5 port should fail validation"
+fi
 pass "TOML config generation, string escaping, input validation, and 0600 permissions verified"
 
-# 8. Service definition rendering & native plist lint check
+# 8. IPv6 dual-stack, relay-only (--no-ipv4), and SOCKS5 proxy generation
+ET_ROOT_PREFIX="$ROOT_B" ET_OS_OVERRIDE=linux "$ET_CMD" setup \
+  --name "ipv6-relay" \
+  --secret "RelaySecret2026!" \
+  --no-ipv4 \
+  --ipv6 \
+  --protocol "udp" \
+  --socks5 "7890" \
+  --peer "udp://[2001:db8::1]:11010" \
+  --latency-first \
+  --no-start >/dev/null
+
+RELAY_CFG="${ROOT_B}/etc/easytier/config.toml"
+assert_contains "$RELAY_CFG" 'dhcp = false' "relay dhcp false"
+if grep -Fq 'ipv4 =' "$RELAY_CFG"; then
+  fail "Relay-only (--no-ipv4) config should not contain ipv4 ="
+fi
+assert_contains "$RELAY_CFG" '"tcp://[::]:11010"' "IPv6 TCP listener"
+assert_contains "$RELAY_CFG" '"udp://[::]:11010"' "IPv6 UDP listener"
+assert_contains "$RELAY_CFG" 'socks5_proxy = "socks5://0.0.0.0:7890"' "normalized socks5_proxy"
+assert_contains "$RELAY_CFG" 'uri = "udp://[2001:db8::1]:11010"' "IPv6 peer URI"
+assert_contains "$RELAY_CFG" 'default_protocol = "udp"' "default_protocol udp"
+assert_contains "$RELAY_CFG" 'enable_ipv6 = true' "enable_ipv6 true"
+assert_contains "$RELAY_CFG" 'enable_kcp_proxy = true' "enable_kcp_proxy snake_case"
+assert_contains "$RELAY_CFG" 'enable_quic_proxy = true' "enable_quic_proxy snake_case"
+pass "IPv6 dual-stack listeners, relay-only mode, and SOCKS5 proxy verified"
+
+# 9. Service definition rendering & native plist lint check
 SYSTEMD_OUT="${SANDBOX}/easytier.service"
 OPENRC_OUT="${SANDBOX}/easytier.openrc"
 LAUNCHD_OUT="${SANDBOX}/io.easytier.core.plist"

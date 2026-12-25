@@ -12,6 +12,7 @@ A clean, self-contained installer and native daemon manager for [EasyTier](https
 ## 核心特性 / Features
 
 - **官方直连与安全校验**：自动识别系统与 CPU 架构（`x86_64`、`aarch64`、`armv7`、`armv7hf`、`mips`、`mipsel`、`riscv64`、`loongarch64`、`ppc64le`），直接从 `EasyTier/EasyTier` 官方 Releases 下载并校验 `SHA256SUMS`。
+- **原生 IPv6 双栈与内置 SOCKS5 支持**：默认同时监听 IPv4（`0.0.0.0`）与 IPv6（`[::]`）端口并开启 `enable_ipv6 = true`，支持公网 IPv6 点对点直连、纯中继无虚拟 IP 服务端模式（`--no-ipv4`）以及一键开启 `socks5_proxy`。
 - **多平台原生进程守护**：
   - **Linux (Debian / Ubuntu / RHEL / Arch 等)**：`systemd` 服务守护（`Restart=always`）。
   - **Alpine Linux**：`OpenRC` + `supervise-daemon` 守护。
@@ -102,6 +103,21 @@ sudo et setup \
   --subnet "192.168.10.0/24" \
   --private-mode
 ```
+
+**场景 C：IPv6 双栈纯中继 / SOCKS5 出口服务端（不分配虚拟 IPv4）**
+
+```bash
+sudo et setup \
+  --name "team-mesh" \
+  --secret "YourStrongSecret2026!" \
+  --no-ipv4 \
+  --ipv6 \
+  --protocol udp \
+  --socks5 7890 \
+  --latency-first
+```
+
+其他节点可直接通过 IPv6 对端地址接入该节点（如 `--peer "udp://[2408:xxxx::1]:11010"`）。
 
 ---
 

@@ -9,7 +9,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="1.0.0"
+MANAGER_VERSION="1.1.0"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -615,6 +615,51 @@ validate_peer_uri() {
   esac
 }
 
+validate_port() {
+  local p="$1"
+  case "$p" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
+    return 1
+  fi
+  return 0
+}
+
+normalize_socks5_uri() {
+  local raw="$1"
+  case "$raw" in
+    socks5://*)
+      printf '%s' "$raw"
+      return 0
+      ;;
+    *[!0-9]*|'')
+      return 1
+      ;;
+    *)
+      if validate_port "$raw"; then
+        printf 'socks5://0.0.0.0:%s' "$raw"
+        return 0
+      fi
+      return 1
+      ;;
+  esac
+}
+
+validate_protocol() {
+  local proto
+  proto="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$proto" in
+    udp|tcp|ws|wss|quic|wg|faketcp)
+      printf '%s' "$proto"
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 read_config_field() {
   local key="$1"
   if [ ! -f "$CONFIG_FILE" ]; then
@@ -634,17 +679,27 @@ write_toml_config() {
   local accept_dns="$8"
   local peers_csv="$9"
   local subnets_csv="${10}"
+  local enable_ipv6="${11:-true}"
+  local default_proto="${12:-udp}"
+  local socks5_uri="${13:-}"
+  local main_port="${14:-11010}"
+
+  local ws_port=$((main_port + 1))
+  local wss_port=$((main_port + 2))
+  local wg_port=$((main_port + 3))
 
   mkdir -p "$CONF_DIR"
   if [ -f "$CONFIG_FILE" ]; then
     cp -p "$CONFIG_FILE" "${CONFIG_FILE}.bak"
   fi
 
-  local esc_name esc_secret esc_host esc_ip
+  local esc_name esc_secret esc_host esc_ip esc_socks5 esc_proto
   esc_name="$(toml_escape "$net_name")"
   esc_secret="$(toml_escape "$net_secret")"
   esc_host="$(toml_escape "$node_hostname")"
   esc_ip="$(toml_escape "$ipv4_cidr")"
+  esc_socks5="$(toml_escape "$socks5_uri")"
+  esc_proto="$(toml_escape "$default_proto")"
 
   local old_umask
   old_umask="$(umask)"
@@ -660,20 +715,28 @@ write_toml_config() {
       printf 'dhcp = true\n'
     else
       printf 'dhcp = false\n'
-      printf 'ipv4 = "%s"\n' "$esc_ip"
+      if [ -n "$esc_ip" ]; then
+        printf 'ipv4 = "%s"\n' "$esc_ip"
+      fi
     fi
 
-    cat <<'EOF'
-listeners = [
-  "tcp://0.0.0.0:11010",
-  "udp://0.0.0.0:11010",
-  "wg://0.0.0.0:11013",
-  "ws://0.0.0.0:11011/",
-  "wss://0.0.0.0:11012/",
-]
+    printf 'listeners = [\n'
+    printf '  "tcp://0.0.0.0:%s",\n' "$main_port"
+    printf '  "udp://0.0.0.0:%s",\n' "$main_port"
+    printf '  "wg://0.0.0.0:%s",\n' "$wg_port"
+    printf '  "ws://0.0.0.0:%s/",\n' "$ws_port"
+    printf '  "wss://0.0.0.0:%s/",\n' "$wss_port"
+    if [ "$enable_ipv6" = "true" ]; then
+      printf '  "tcp://[::]:%s",\n' "$main_port"
+      printf '  "udp://[::]:%s",\n' "$main_port"
+    fi
+    printf ']\n'
 
-[network_identity]
-EOF
+    if [ -n "$esc_socks5" ]; then
+      printf 'socks5_proxy = "%s"\n' "$esc_socks5"
+    fi
+
+    printf '\n[network_identity]\n'
     printf 'network_name = "%s"\n' "$esc_name"
     printf 'network_secret = "%s"\n' "$esc_secret"
 
@@ -708,6 +771,11 @@ EOF
     fi
 
     printf '\n[flags]\n'
+    printf 'default_protocol = "%s"\n' "$esc_proto"
+    printf 'dev_name = ""\n'
+    printf 'enable_encryption = true\n'
+    printf 'enable_ipv6 = %s\n' "$enable_ipv6"
+    printf 'mtu = 1380\n'
     printf 'private_mode = %s\n' "$private_mode"
     printf 'latency_first = %s\n' "$latency_first"
     printf 'enable_kcp_proxy = true\n'
@@ -1051,9 +1119,14 @@ setup_interactive() {
   local ipv4_cidr=""
   local raw_ip
   while true; do
-    raw_ip="$(prompt_line "4. 虚拟 IPv4 地址 (留空自动启用 DHCP，或输入如 10.144.144.1/24)" "")"
+    raw_ip="$(prompt_line "4. 虚拟 IPv4 地址 (留空启用 DHCP；输入如 10.144.144.1/24 设静态 IP；输入 none 为纯中继无 IP)" "")"
     if [ -z "$raw_ip" ]; then
       dhcp_mode="true"
+      ipv4_cidr=""
+      break
+    fi
+    if [ "$raw_ip" = "none" ] || [ "$raw_ip" = "NONE" ]; then
+      dhcp_mode="false"
       ipv4_cidr=""
       break
     fi
@@ -1061,13 +1134,13 @@ setup_interactive() {
       dhcp_mode="false"
       break
     fi
-    warn "IPv4 地址格式无效，请输入如 10.144.144.1 或 10.144.144.1/24"
+    warn "IPv4 地址格式无效，请输入如 10.144.144.1、10.144.144.1/24 或 none"
   done
 
   printf '\n对端节点 (Peers) 说明:\n'
-  printf '  - 若连接自建公网节点，输入如: tcp://1.2.3.4:11010 (多个地址用逗号分隔)\n'
-  printf '  - 若本机就是首台公网节点且无需连其他节点，输入: none\n'
-  printf '  - 直接留空将默认使用社区公共中继节点 (%s)\n' "$DEFAULT_PUBLIC_PEER"
+  printf '  - 支持 IPv4 或 IPv6 地址，如: tcp://1.2.3.4:11010 或 udp://[2408:xxxx::1]:11010 (多个用逗号分隔)\n'
+  printf '  - 若本机就是首台公网/中继节点且无需主动连其他节点，输入: none\n'
+  printf '  - 直接回车将默认使用社区公共中继节点 (%s)\n' "$DEFAULT_PUBLIC_PEER"
 
   local peers_input peers_csv=""
   while true; do
@@ -1135,22 +1208,62 @@ setup_interactive() {
     fi
   done
 
+  local socks5_uri=""
+  while true; do
+    local raw_socks5
+    raw_socks5="$(prompt_line "7. SOCKS5 代理监听 (可选，输入端口如 7890 或 socks5://0.0.0.0:7890，留空不启用)" "")"
+    if [ -z "$raw_socks5" ] || [ "$raw_socks5" = "none" ]; then
+      socks5_uri=""
+      break
+    fi
+    if socks5_uri="$(normalize_socks5_uri "$raw_socks5")"; then
+      break
+    fi
+    warn "SOCKS5 格式无效，请输入 1-65535 端口号或 socks5://IP:PORT"
+  done
+
+  local default_proto="udp"
+  while true; do
+    local raw_proto
+    raw_proto="$(prompt_line "8. 默认传输协议 (udp/tcp/ws/wss/quic)" "udp")"
+    if default_proto="$(validate_protocol "$raw_proto")"; then
+      break
+    fi
+    warn "协议无效，可选值: udp, tcp, ws, wss, quic, wg"
+  done
+
+  local main_port="11010"
+  while true; do
+    local raw_port
+    raw_port="$(prompt_line "9. 主监听起始端口 (TCP/UDP 使用该端口，WS/WSS/WG 顺延 +1/+2/+3)" "11010")"
+    if validate_port "$raw_port" && [ "$raw_port" -le 65530 ]; then
+      main_port="$raw_port"
+      break
+    fi
+    warn "请输入 1 到 65530 之间的有效端口号"
+  done
+
+  local enable_ipv6="true"
+  if ! prompt_yes_no "10. 是否开启 IPv6 双栈支持 (监听 [::]:${main_port} 并启用 enable_ipv6)" "y"; then
+    enable_ipv6="false"
+  fi
+
   local private_mode="false"
   local default_priv="n"
   if [ "$peers_csv" != "$DEFAULT_PUBLIC_PEER" ]; then
     default_priv="y"
   fi
-  if prompt_yes_no "7. 是否开启私有模式 (private_mode，自建节点建议开启，使用公共共享节点时请选 n)" "$default_priv"; then
+  if prompt_yes_no "11. 是否开启私有模式 (private_mode，自建节点建议选 y，用公共共享节点请选 n)" "$default_priv"; then
     private_mode="true"
   fi
 
   local latency_first="true"
-  if ! prompt_yes_no "8. 是否开启延迟优先路由 (latency_first)" "y"; then
+  if ! prompt_yes_no "12. 是否开启延迟优先路由 (latency_first)" "y"; then
     latency_first="false"
   fi
 
   local accept_dns="false"
-  if prompt_yes_no "9. 是否启用 Magic DNS (--accept-dns)" "n"; then
+  if prompt_yes_no "13. 是否启用 Magic DNS (--accept-dns)" "n"; then
     accept_dns="true"
   fi
 
@@ -1164,7 +1277,11 @@ setup_interactive() {
     "$latency_first" \
     "$accept_dns" \
     "$peers_csv" \
-    "$subnets_csv"
+    "$subnets_csv" \
+    "$enable_ipv6" \
+    "$default_proto" \
+    "$socks5_uri" \
+    "$main_port"
 
   ok "配置文件已生成: ${CONFIG_FILE} (权限 0600)"
 
@@ -1183,6 +1300,10 @@ setup_cli() {
   local private_mode="false"
   local latency_first="false"
   local accept_dns="false"
+  local enable_ipv6="true"
+  local default_proto="udp"
+  local socks5_uri=""
+  local main_port="11010"
   local peers_list=()
   local subnets_list=()
   local no_start=0
@@ -1208,6 +1329,37 @@ setup_cli() {
         [ "$#" -ge 2 ] || die "--ipv4 需要参数"
         ipv4_cidr="$(validate_ipv4_cidr "$2")" || die "无效的 IPv4/CIDR: $2"
         dhcp_mode="false"
+        shift 2
+        ;;
+      --no-ipv4|--relay-only)
+        dhcp_mode="false"
+        ipv4_cidr=""
+        shift
+        ;;
+      --ipv6)
+        enable_ipv6="true"
+        shift
+        ;;
+      --no-ipv6)
+        enable_ipv6="false"
+        shift
+        ;;
+      --protocol)
+        [ "$#" -ge 2 ] || die "--protocol 需要参数"
+        default_proto="$(validate_protocol "$2")" || die "无效的传输协议: $2"
+        shift 2
+        ;;
+      --socks5)
+        [ "$#" -ge 2 ] || die "--socks5 需要参数"
+        socks5_uri="$(normalize_socks5_uri "$2")" || die "无效的 SOCKS5 参数: $2"
+        shift 2
+        ;;
+      --port)
+        [ "$#" -ge 2 ] || die "--port 需要参数"
+        if ! validate_port "$2" || [ "$2" -gt 65530 ]; then
+          die "无效的监听端口: $2"
+        fi
+        main_port="$2"
         shift 2
         ;;
       --hostname)
@@ -1268,7 +1420,11 @@ setup_cli() {
     "$latency_first" \
     "$accept_dns" \
     "$peers_csv" \
-    "$subnets_csv"
+    "$subnets_csv" \
+    "$enable_ipv6" \
+    "$default_proto" \
+    "$socks5_uri" \
+    "$main_port"
 
   ok "配置文件已生成: ${CONFIG_FILE}"
 
@@ -1574,8 +1730,13 @@ EasyTier Manager (et) v${MANAGER_VERSION}
                                   非交互式生成 config.toml 配置
       --dhcp                      启用自动 DHCP 分配虚拟 IP（默认）
       --ipv4 <IP/CIDR>            指定静态虚拟 IPv4（如 10.144.144.1/24）
+      --no-ipv4 | --relay-only    不分配虚拟 IPv4（纯中继 / SOCKS5 服务端模式）
+      --ipv6 | --no-ipv6          开启（默认）或关闭 IPv6 双栈监听与 enable_ipv6
+      --protocol <PROTO>          默认传输协议: udp（默认）, tcp, ws, wss, quic
+      --socks5 <PORT|URI>         启用内置 SOCKS5 代理（如 7890 或 socks5://0.0.0.0:7890）
+      --port <PORT>               主监听起始端口（默认 11010）
       --hostname <NAME>           指定节点主机名
-      --peer <URI>                添加对端节点（可多次指定，如 tcp://1.2.3.4:11010）
+      --peer <URI>                添加对端节点（支持 IPv4/IPv6，如 udp://[2408:xx::1]:11010）
       --subnet <CIDR>             添加子网代理（可多次指定，如 192.168.1.0/24）
       --private-mode              启用私有组网模式
       --latency-first             启用延迟优先路由
