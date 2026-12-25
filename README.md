@@ -1,142 +1,179 @@
-# EasyTier Installer & Service Manager (`et`)
+# EasyTier Installer & Fleet Manager (`et`)
 
 [![CI](https://github.com/jimzeng99-cyber/easytier-installer/actions/workflows/ci.yml/badge.svg)](https://github.com/jimzeng99-cyber/easytier-installer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-一套面向 **Linux** 与 **macOS** 的独立、轻量级 [EasyTier](https://github.com/EasyTier/EasyTier) 一键安装与原生服务管理工具。直接拉取官方 GitHub Release 预编译二进制并执行 `SHA256SUMS` 完整性校验，同时支持**交互式终端面板**与**非交互式 CLI 自动化命令**。
+面向 **Linux** 与 **macOS** 的全栈 [EasyTier](https://github.com/EasyTier/EasyTier) 一键安装、全协议双栈组网（`TCP` / `UDP` / `WS` / `WSS` / `WG`）与私有 **ET-Web 集群管理**工具。直接对接官方 GitHub Releases 并执行 `SHA256SUMS` 完整性校验，兼顾单机独立运行与多节点集群集中管控。
 
-A clean, self-contained installer and native daemon manager for [EasyTier](https://github.com/EasyTier/EasyTier) on **Linux** (`systemd`, Alpine `OpenRC`) and **macOS** (`launchd`), featuring official `SHA256SUMS` verification, guided `config.toml` generation, and both an interactive TUI menu and non-interactive CLI subcommands.
+A clean-room, self-contained installer, multi-tunnel configurator, and self-hosted **ET-Web** fleet manager for [EasyTier](https://github.com/EasyTier/EasyTier) on **Linux** (`systemd`, Alpine `OpenRC`) and **macOS** (`launchd`).
 
 ---
 
-## 核心特性 / Features
+## 核心亮点 / Highlights
 
-- **官方直连与安全校验**：自动识别系统与 CPU 架构（`x86_64`、`aarch64`、`armv7`、`armv7hf`、`mips`、`mipsel`、`riscv64`、`loongarch64`、`ppc64le`），直接从 `EasyTier/EasyTier` 官方 Releases 下载并校验 `SHA256SUMS`。
-- **原生 IPv6 双栈与内置 SOCKS5 支持**：默认同时监听 IPv4（`0.0.0.0`）与 IPv6（`[::]`）端口并开启 `enable_ipv6 = true`，支持公网 IPv6 点对点直连、纯中继无虚拟 IP 服务端模式（`--no-ipv4`）以及一键开启 `socks5_proxy`。
-- **多平台原生进程守护**：
-  - **Linux (Debian / Ubuntu / RHEL / Arch 等)**：`systemd` 服务守护（`Restart=always`）。
-  - **Alpine Linux**：`OpenRC` + `supervise-daemon` 守护。
-  - **macOS (Apple Silicon & Intel)**：`launchd` 系统级 `LaunchDaemons` 守护（`KeepAlive` + 自动清理 Quarantine 属性）。
-- **双模式操作体验**：
-  - 终端直接输入 `et` 打开交互式管理面板。
-  - 支持完整 CLI 子命令（`et setup`、`et status`、`et peers`、`et routes`、`et logs` 等），便于批量脚本与自动化运维。
-- **最小权限安全配置**：自动生成标准 TOML 配置文件，默认强制 `0600` 权限保护 `network_secret` 组网密钥。
-- **可选加速代理**：支持自定义 GitHub 下载镜像前缀（`--proxy` 或 `et proxy`），适配受限网络环境。
+- **全协议 IPv4 + IPv6 双栈隧道矩阵**：
+  - 默认同时开启 `tcp`、`udp`、`ws`、`wss`（TLS 抗 QoS 干扰）、`wg`（WireGuard 高稳定隧道）共 **10 组 IPv4/IPv6 双栈监听器**，并启用 `KCP` / `QUIC` 抗丢包代理。
+  - 当运营商对普通 UDP 限速或阻断时，客户端可随时切换 `wss://` 或 `wg://`（支持自定义 `--wg-port` 兼容存量网络）稳定直连。
+- **内置私有 ET-Web 总控台与受管接入**：
+  - **服务端（`et web`）**：一键将官方 `easytier-web-embed`（内嵌前端 + REST API + SQLite）部署为系统守护进程，支持一键锁定新用户注册（`et web lock`）。
+  - **客户端（`et join-web`）**：一行命令将 Linux VPS / Mac mini 注册到自建面板，持久化 `--state-dir` 设备标识，后续在浏览器内集中修改虚拟 IP、对端协议、子网路由与 SOCKS5。
+- **跨平台原生进程守护**：
+  - **Linux (Debian / Ubuntu / RHEL / Arch 等)**：`systemd`（`Restart=always`）
+  - **Alpine Linux**：`OpenRC` + `supervise-daemon`
+  - **macOS (Apple Silicon & Intel)**：`launchd` `LaunchDaemons`（`KeepAlive` + 自动移除 Gatekeeper Quarantine 属性）
+- **存量节点平滑迁移（`et migrate`）**：自动备份导入旧配置并清理旧版第三方脚本残留，实现多节点滚动升级零断网。
+- **最小权限安全设计**：自动生成的配置文件与状态文件均强制设为 `0600` 权限，严防组网密钥泄露。
 
 ---
 
 ## 快速安装 / Quick Install
 
-### 1. 一键安装并打开交互式面板
+### 1. 一键安装并进入交互式全栈控制台
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jimzeng99-cyber/easytier-installer/main/install.sh | sudo bash
 ```
 
-### 2. 静默安装管理命令与官方最新核心（适合服务器自动化）
+### 2. 静默安装管理命令与最新核心组件（适合批量脚本部署）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jimzeng99-cyber/easytier-installer/main/install.sh \
   | sudo bash -s -- --with-core --no-menu
 ```
 
-### 3. 使用 GitHub 镜像加速安装（可选）
+### 3. 通过自定义 GitHub 镜像加速安装（可选）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jimzeng99-cyber/easytier-installer/main/install.sh \
   | sudo bash -s -- --proxy https://ghfast.top --with-core
 ```
 
-安装完成后，系统会注册全局快捷命令 `et`（及大写别名 `ET`），普通用户直接运行 `et` 时会自动通过 `sudo` 提权。
+安装完成后，在任意位置运行 `et`（或 `ET`）即可唤出管理控制台；非 root 用户运行时会自动通过 `sudo` 提权。
 
 ---
 
-## 使用说明 / Usage
+## 集群集中管理实战（10+ 节点推荐架构）
 
-### 交互式控制台
+当拥有多台 Linux VPS、macOS 主机、Windows 电脑与软路由时，推荐使用 **1 台主力公网 VPS 部署私有 ET-Web + 其余设备受管接入**：
+
+### 第一步：在主力公网 VPS 部署私有 ET-Web 面板
 
 ```bash
-et
+sudo et install
+sudo et web setup \
+  --api-port 11211 \
+  --config-port 22020 \
+  --protocol udp \
+  --public-host "203.0.113.10"
 ```
 
-通过数字菜单即可完成：**安装/升级核心**、**向导式配置组网**、**启停服务与开机自启**、**查看对等节点与路由表**、**查看/编辑 `config.toml`**、**追踪运行日志**及**彻底卸载**。
+1. 放行防火墙 **TCP `11211`**（网页与 API）与 **UDP `22020`**（配置同步，默认双栈监听 IPv4/IPv6）。
+2. 浏览器访问 `http://203.0.113.10:11211` 注册管理员账号并创建虚拟网络。
+3. 注册完成后，立即锁定注册防止陌生人接入：
+   ```bash
+   sudo et web lock
+   ```
 
-### CLI 命令行速查
+### 第二步：其余节点一键接入面板
 
-| 命令 | 说明 |
-| --- | --- |
-| `et install [--version v2.7.2]` | 安装或升级官方 EasyTier 核心组件（默认拉取最新版） |
-| `et setup` | 启动交互式组网配置向导并自动启动服务 |
-| `et start` / `et stop` / `et restart` | 启动 / 停止 / 重启 EasyTier 系统服务 |
-| `et enable` / `et disable` | 开启 / 关闭开机自启 |
-| `et status` | 查看系统守护进程运行状态 |
-| `et peers` / `et routes` / `et node` | 查询已连接对等节点、路由表与本机节点状态 |
-| `et config [show\|edit\|path]` | 查看内容、调用编辑器修改或打印配置文件路径 |
-| `et logs [-f]` | 查看服务运行日志（加 `-f` 实时跟随输出） |
-| `et proxy [<URL>\|--clear]` | 设置或清除 GitHub 下载加速镜像前缀 |
-| `et self-update` | 在线更新 `et` 管理脚本自身 |
-| `et uninstall [--yes]` | 停止服务并彻底清理二进制、配置文件及快捷命令 |
+- **Linux VPS / Mac mini**：
+  ```bash
+  sudo et install
+  sudo et join-web --server "udp://203.0.113.10:22020/你的账号名" --hostname "hk-vps-01"
+  ```
+- **Windows 电脑**：打开官方 `EasyTier GUI` 客户端，选择 **Web 配置** 模式，填入 `udp://203.0.113.10:22020/你的账号名` 即可上线。
+- **OpenWrt 软路由**：在 `luci-app-easytier` 插件中切换为 Web 配置并填入同一地址。
 
-### 非交互式快速组网示例 / Non-Interactive Setup Examples
+---
 
-**场景 A：使用 DHCP 与对端节点快速加入私有网络**
+## 本地多隧道独立组网示例（免面板 TOML 模式）
+
+如果不使用 Web 面板，也可直接用 `et setup` 生成全协议双栈 `config.toml`：
+
+### 场景 A：公网入口 / 中继 / SOCKS5 节点（开启全协议 IPv4+IPv6 监听与兼容 WG 端口）
 
 ```bash
 sudo et setup \
-  --name "team-mesh" \
+  --name "prod-mesh" \
   --secret "YourStrongSecret2026!" \
-  --dhcp \
-  --peer "tcp://203.0.113.10:11010" \
+  --ipv4 "192.168.240.1/24" \
+  --hostname "gateway-vps" \
+  --port 11010 \
+  --wg-port 11011 \
+  --ipv6 \
+  --protocol udp \
+  --socks5 7890 \
   --private-mode \
   --latency-first
 ```
 
-**场景 B：配置固定虚拟 IP 并共享本地子网（子网代理）**
+默认生成的双栈监听矩阵如下（对端可任选最稳的协议连入）：
+
+| 隧道协议 | IPv4 监听地址 | IPv6 监听地址 | 适用场景 |
+| --- | --- | --- | --- |
+| **TCP / UDP** | `0.0.0.0:11010` | `[::]:11010` | 常规低延迟 P2P 直连与 IPv6 直连 (`udp6`) |
+| **WS** | `0.0.0.0:11011/` | `[::]:11011/` | WebSocket 兼容传输 |
+| **WSS (TLS)** | `0.0.0.0:11012/` | `[::]:11012/` | 突破严格防火墙或运营商 UDP QoS 限速 |
+| **WireGuard** | `0.0.0.0:11013` (或自定义) | `[::]:11013` | 长连接高稳定加密隧道 (`wg://`) |
+
+### 场景 B：内网 Mac / NAS 优先使用 WSS 与 WG 多路冗余接入并共享子网
 
 ```bash
 sudo et setup \
-  --name "team-mesh" \
+  --name "prod-mesh" \
   --secret "YourStrongSecret2026!" \
-  --ipv4 "10.144.144.2/24" \
-  --hostname "office-gateway" \
-  --peer "udp://203.0.113.10:11010" \
+  --ipv4 "192.168.240.2/24" \
+  --hostname "office-mac-mini" \
+  --protocol wss \
+  --peer "wss://203.0.113.10:11012" \
+  --peer "wg://203.0.113.10:11011" \
   --subnet "192.168.10.0/24" \
-  --private-mode
-```
-
-**场景 C：IPv6 双栈纯中继 / SOCKS5 出口服务端（不分配虚拟 IPv4）**
-
-```bash
-sudo et setup \
-  --name "team-mesh" \
-  --secret "YourStrongSecret2026!" \
-  --no-ipv4 \
-  --ipv6 \
-  --protocol udp \
-  --socks5 7890 \
+  --private-mode \
   --latency-first
 ```
 
-其他节点可直接通过 IPv6 对端地址接入该节点（如 `--peer "udp://[2408:xxxx::1]:11010"`）。
+---
+
+## 存量服务器平滑迁移步骤 / Rolling Migration
+
+针对已运行旧版脚本的多节点网络，按以下顺序逐台操作可实现**全程零断网迁移**：
+
+1. **务必通过公网 IP SSH 登录目标 VPS**（避免通过虚拟内网 IP 修改自身导致瞬断）。
+2. 安装本工具并执行迁移清理：
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/jimzeng99-cyber/easytier-installer/main/install.sh \
+     | sudo bash -s -- --with-core --no-menu
+   sudo et migrate
+   ```
+3. 选择接入 `sudo et join-web --server ...`（在网页面板分配原固定虚拟 IP）或使用 `sudo et setup ...` 重新生成标准配置。
+4. 运行 `sudo et peers` 确认与其他存量节点握手正常（`p2p`）后，再迁移下一台机器；最后迁移内网终端设备。
 
 ---
 
-## 目录与文件路径 / File Locations
+## CLI 命令全集 / Command Reference
 
-| 组件 | Linux (`systemd` / `OpenRC`) | macOS (`launchd`) |
-| --- | --- | --- |
-| 核心二进制 | `/opt/easytier/bin/easytier-{core,cli}` | `/opt/easytier/bin/easytier-{core,cli}` |
-| 全局快捷命令 | `/usr/local/bin/{et,ET,easytier-core,easytier-cli}` | `/usr/local/bin/{et,ET,easytier-core,easytier-cli}` |
-| 管理主程序 | `/usr/local/sbin/easytier-manager.sh` | `/usr/local/sbin/easytier-manager.sh` |
-| 组网配置文件 | `/etc/easytier/config.toml` | `/usr/local/etc/easytier/config.toml` |
-| 服务定义文件 | `/etc/systemd/system/easytier.service` 或 `/etc/init.d/easytier` | `/Library/LaunchDaemons/io.easytier.core.plist` |
-| 运行日志目录 | `journalctl -u easytier` 或 `/var/log/easytier/` | `/var/log/easytier/` |
+| 命令 | 功能说明 |
+| --- | --- |
+| `et` | 启动交互式全栈管理控制台 |
+| `et install [--version v2.7.2]` | 安装或升级官方 `core` / `cli` / `web-embed`（含 SHA-256 校验） |
+| `et setup [options]` | 交互式或非交互式生成本地多隧道 `config.toml` 并启动服务 |
+| `et join-web [--server <URI>]` | 将当前节点切换为 ET-Web 远程受管模式并启动服务 |
+| `et web setup [options]` | 部署并启动自建私有 `easytier-web-embed` 总控面板服务 |
+| `et web lock` / `et web unlock` | 锁定 / 开放私有 ET-Web 面板的新用户注册 |
+| `et web status` / `et web logs` | 查看私有 ET-Web 面板运行状态与日志 |
+| `et start` / `stop` / `restart` | 启动 / 停止 / 重启本机 EasyTier 节点服务 |
+| `et enable` / `disable` | 开启 / 取消本机节点服务开机自启 |
+| `et status` / `logs [-f]` | 查看节点服务状态与实时日志 |
+| `et peers` / `routes` / `node` | 查询对等节点活跃隧道类型（`wss`/`wg`/`udp6`）、路由表与本机状态 |
+| `et config [show\|edit\|path]` | 预览、编辑或输出本地 `config.toml` 路径 |
+| `et migrate` | 检测备份旧配置并清理第三方旧版脚本残留 |
+| `et proxy [<URL>\|--clear]` | 设置或清除 GitHub 下载加速镜像前缀 |
+| `et self-update` | 在线更新 `et` 管理脚本自身 |
+| `et uninstall [--yes]` | 停止所有服务并彻底卸载二进制、配置及快捷命令 |
 
 ---
 
-## 本地测试 / Running Tests
-
-仓库内置无特权沙盒自检脚本，兼容 macOS 默认 Bash 3.2 与 Linux Bash 4/5：
+## 本地自动化测试 / Automated Tests
 
 ```bash
 bash tests/run_tests.sh
@@ -146,4 +183,4 @@ bash tests/run_tests.sh
 
 ## 开源许可 / License
 
-本项目基于 [MIT License](./LICENSE) 开源。上游核心组件 [EasyTier](https://github.com/EasyTier/EasyTier) 遵循其官方开源许可证（LGPL-3.0）。
+本项目基于 [MIT License](./LICENSE) 开源。上游组件 [EasyTier](https://github.com/EasyTier/EasyTier) 遵循其官方许可证（LGPL-3.0）。
