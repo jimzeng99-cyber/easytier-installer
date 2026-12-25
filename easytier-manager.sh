@@ -683,11 +683,13 @@ EOF
       # shellcheck disable=SC2206
       local peer_list=($peers_csv)
       unset IFS
-      for peer_item in ${peer_list[@]+"${peer_list[@]}"}; do
-        peer_item="$(printf '%s' "$peer_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        [ -n "$peer_item" ] || continue
-        printf '\n[[peer]]\nuri = "%s"\n' "$(toml_escape "$peer_item")"
-      done
+      if [ "${#peer_list[@]}" -gt 0 ]; then
+        for peer_item in "${peer_list[@]}"; do
+          peer_item="$(printf '%s' "$peer_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          [ -n "$peer_item" ] || continue
+          printf '\n[[peer]]\nuri = "%s"\n' "$(toml_escape "$peer_item")"
+        done
+      fi
     fi
 
     if [ -n "$subnets_csv" ]; then
@@ -696,11 +698,13 @@ EOF
       # shellcheck disable=SC2206
       local subnet_list=($subnets_csv)
       unset IFS
-      for subnet_item in ${subnet_list[@]+"${subnet_list[@]}"}; do
-        subnet_item="$(printf '%s' "$subnet_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        [ -n "$subnet_item" ] || continue
-        printf '\n[[proxy_network]]\ncidr = "%s"\n' "$(toml_escape "$subnet_item")"
-      done
+      if [ "${#subnet_list[@]}" -gt 0 ]; then
+        for subnet_item in "${subnet_list[@]}"; do
+          subnet_item="$(printf '%s' "$subnet_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          [ -n "$subnet_item" ] || continue
+          printf '\n[[proxy_network]]\ncidr = "%s"\n' "$(toml_escape "$subnet_item")"
+        done
+      fi
     fi
 
     printf '\n[flags]\n'
@@ -1014,7 +1018,7 @@ service_logs() {
 setup_interactive() {
   if [ ! -x "$CORE_BIN" ] && [ "${ET_SKIP_BINARY_INSTALL:-0}" != "1" ]; then
     info "未检测到 EasyTier 核心组件，先自动为您安装..."
-    install_easytier_core
+    install_easytier_core ""
   fi
 
   local cur_name cur_secret cur_host
@@ -1079,15 +1083,17 @@ setup_interactive() {
     # shellcheck disable=SC2206
     local p_arr=($peers_input)
     unset IFS
-    for p_item in ${p_arr[@]+"${p_arr[@]}"}; do
-      p_item="$(printf '%s' "$p_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-      [ -n "$p_item" ] || continue
-      if ! validate_peer_uri "$p_item"; then
-        warn "无效的节点 URI: ${p_item}（需以 tcp://, udp://, ws://, wss://, wg://, quic:// 开头）"
-        valid_all=0
-        break
-      fi
-    done
+    if [ "${#p_arr[@]}" -gt 0 ]; then
+      for p_item in "${p_arr[@]}"; do
+        p_item="$(printf '%s' "$p_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        [ -n "$p_item" ] || continue
+        if ! validate_peer_uri "$p_item"; then
+          warn "无效的节点 URI: ${p_item}（需以 tcp://, udp://, ws://, wss://, wg://, quic:// 开头）"
+          valid_all=0
+          break
+        fi
+      done
+    fi
     if [ "$valid_all" -eq 1 ]; then
       peers_csv="$peers_input"
       break
@@ -1108,17 +1114,19 @@ setup_interactive() {
     # shellcheck disable=SC2206
     local s_arr=($sub_input)
     unset IFS
-    for s_item in ${s_arr[@]+"${s_arr[@]}"}; do
-      s_item="$(printf '%s' "$s_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-      [ -n "$s_item" ] || continue
-      local norm_cidr
-      if ! norm_cidr="$(validate_ipv4_cidr "$s_item")"; then
-        warn "无效的子网 CIDR: ${s_item}"
-        sub_ok=0
-        break
-      fi
-      norm_list+=("$norm_cidr")
-    done
+    if [ "${#s_arr[@]}" -gt 0 ]; then
+      for s_item in "${s_arr[@]}"; do
+        s_item="$(printf '%s' "$s_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        [ -n "$s_item" ] || continue
+        local norm_cidr
+        if ! norm_cidr="$(validate_ipv4_cidr "$s_item")"; then
+          warn "无效的子网 CIDR: ${s_item}"
+          sub_ok=0
+          break
+        fi
+        norm_list+=("$norm_cidr")
+      done
+    fi
     if [ "$sub_ok" -eq 1 ]; then
       local IFS=','
       subnets_csv="${norm_list[*]-}"
@@ -1481,7 +1489,7 @@ render_dashboard_header() {
 }
 
 interactive_menu() {
-  ensure_root
+  ensure_root menu
   while true; do
     render_dashboard_header
     cat <<'EOF'
@@ -1502,7 +1510,7 @@ EOF
     choice="$(prompt_line "请输入编号 [0-10]" "")"
     case "$choice" in
       1)
-        install_easytier_core
+        install_easytier_core ""
         pause_enter
         ;;
       2)
@@ -1524,11 +1532,11 @@ EOF
         manage_config edit || true
         ;;
       7)
-        service_logs || true
+        service_logs "" || true
         pause_enter
         ;;
       8)
-        configure_proxy
+        configure_proxy ""
         pause_enter
         ;;
       9)
@@ -1536,7 +1544,7 @@ EOF
         pause_enter
         ;;
       10)
-        uninstall_all
+        uninstall_all ""
         exit 0
         ;;
       0|q|exit)

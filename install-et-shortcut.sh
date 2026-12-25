@@ -11,6 +11,7 @@ REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="${REPO_BRANCH:-main}"
 INSTALLER_URL="${INSTALLER_URL:-https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/install.sh}"
+TMP_INSTALLER=""
 
 main() {
   local script_dir=""
@@ -22,20 +23,19 @@ main() {
     exec bash "${script_dir}/install.sh" --no-menu "$@"
   fi
 
-  local tmp_installer
-  tmp_installer="$(mktemp "${TMPDIR:-/tmp}/et-shortcut-installer.XXXXXX")"
-  trap 'rm -f "${tmp_installer:-}"' EXIT
+  TMP_INSTALLER="$(mktemp "${TMPDIR:-/tmp}/et-shortcut-installer.XXXXXX")"
+  trap 'rm -f "${TMP_INSTALLER:-}"' EXIT
 
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 15 "$INSTALLER_URL" -o "$tmp_installer"
+    curl -fsSL --connect-timeout 15 "$INSTALLER_URL" -o "$TMP_INSTALLER"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$tmp_installer" "$INSTALLER_URL"
+    wget -qO "$TMP_INSTALLER" "$INSTALLER_URL"
   else
     printf '[install-et-shortcut] ERROR: curl or wget is required\n' >&2
     exit 1
   fi
 
-  bash "$tmp_installer" --no-menu "$@"
+  bash "$TMP_INSTALLER" --no-menu "$@"
 }
 
 main "$@"

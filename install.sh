@@ -22,6 +22,8 @@ GH_PROXY="${GH_PROXY:-}"
 MANAGER_URL="${MANAGER_URL:-}"
 WITH_CORE=0
 NO_MENU=0
+TMP_RAW=""
+TMP_CLEAN=""
 
 log() {
   printf '[easytier-installer] %s\n' "$*"
@@ -171,23 +173,22 @@ main() {
   detect_os
   ensure_base_tools
 
-  local tmp_raw tmp_clean
-  tmp_raw="$(mktemp "${TMPDIR:-/tmp}/et-bootstrap-raw.XXXXXX")"
-  tmp_clean="$(mktemp "${TMPDIR:-/tmp}/et-bootstrap.XXXXXX")"
-  trap 'rm -f "${tmp_raw:-}" "${tmp_clean:-}"' EXIT
+  TMP_RAW="$(mktemp "${TMPDIR:-/tmp}/et-bootstrap-raw.XXXXXX")"
+  TMP_CLEAN="$(mktemp "${TMPDIR:-/tmp}/et-bootstrap.XXXXXX")"
+  trap 'rm -f "${TMP_RAW:-}" "${TMP_CLEAN:-}"' EXIT
 
-  resolve_source_manager "$tmp_raw"
+  resolve_source_manager "$TMP_RAW"
 
-  tr -d '\r' < "$tmp_raw" > "$tmp_clean"
-  if [ ! -s "$tmp_clean" ]; then
+  tr -d '\r' < "$TMP_RAW" > "$TMP_CLEAN"
+  if [ ! -s "$TMP_CLEAN" ]; then
     die "Downloaded manager script is empty"
   fi
-  if ! bash -n "$tmp_clean" 2>/dev/null; then
+  if ! bash -n "$TMP_CLEAN" 2>/dev/null; then
     die "Manager script failed bash syntax check"
   fi
 
   mkdir -p "$SBIN_DIR" "$BIN_DIR"
-  install -m 0755 "$tmp_clean" "$TARGET_MANAGER"
+  install -m 0755 "$TMP_CLEAN" "$TARGET_MANAGER"
   ln -sfn "$TARGET_MANAGER" "${BIN_DIR}/et"
   ln -sfn "$TARGET_MANAGER" "${BIN_DIR}/ET"
 

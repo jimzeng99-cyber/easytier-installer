@@ -133,9 +133,11 @@ fi
 pass "SHA-256 checksum validation accepts valid archives and blocks tampered ones"
 
 # 7. Non-interactive setup TOML generation, escaping, validation & 0600 permissions
+# shellcheck disable=SC2016
+TEST_SECRET='Sec"ret\Key$2026'
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux "$ET_CMD" setup \
   --name "corp-mesh" \
-  --secret 'Sec"ret\Key$2026' \
+  --secret "$TEST_SECRET" \
   --ipv4 "10.144.144.10" \
   --hostname "edge-node-01" \
   --peer "tcp://203.0.113.5:11010" \
@@ -153,6 +155,7 @@ assert_contains "$CFG_PATH" 'hostname = "edge-node-01"' "hostname"
 assert_contains "$CFG_PATH" 'dhcp = false' "dhcp false"
 assert_contains "$CFG_PATH" 'ipv4 = "10.144.144.10/24"' "normalized ipv4 cidr"
 assert_contains "$CFG_PATH" 'network_name = "corp-mesh"' "network_name"
+# shellcheck disable=SC2016
 assert_contains "$CFG_PATH" 'network_secret = "Sec\"ret\\Key$2026"' "escaped secret"
 assert_contains "$CFG_PATH" 'uri = "tcp://203.0.113.5:11010"' "first peer"
 assert_contains "$CFG_PATH" 'uri = "udp://203.0.113.6:11010"' "second peer"
