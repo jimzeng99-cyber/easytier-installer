@@ -71,10 +71,10 @@ ET_ROOT_PREFIX="$ROOT_A" bash "${PROJECT_ROOT}/install.sh" --no-menu --proxy "ht
 
 VER_OUT="$(ET_ROOT_PREFIX="$ROOT_A" "${ROOT_A}/usr/local/bin/et" version)"
 case "$VER_OUT" in
-  *"easytier-manager  : v1.2.0"*) ;;
+  *"easytier-manager  : v1.2.1"*) ;;
   *) fail "Unexpected version output: ${VER_OUT}" ;;
 esac
-pass "install.sh bootstrap creates working et / ET shortcuts (v1.2.0)"
+pass "install.sh bootstrap creates working et / ET shortcuts (v1.2.1)"
 
 # 4. Backward-compatible install-et-shortcut.sh
 ROOT_B="${SANDBOX}/root_b"
@@ -266,14 +266,16 @@ pass "Self-hosted ET-Web server setup, registration lock, and service definition
 # 11. Legacy script migration helper (et migrate)
 ROOT_C="${SANDBOX}/root_c"
 ET_ROOT_PREFIX="$ROOT_C" bash "${PROJECT_ROOT}/install.sh" --no-menu >/dev/null
-mkdir -p "${ROOT_C}/opt/easytier/config"
+mkdir -p "${ROOT_C}/opt/easytier/config" "${ROOT_C}/Library/LaunchDaemons"
 printf 'network_name = "legacy"\n' > "${ROOT_C}/opt/easytier/config/config.toml"
 printf '#!/bin/sh\n' > "${ROOT_C}/usr/local/sbin/easytier.sh"
+printf '<plist/>\n' > "${ROOT_C}/Library/LaunchDaemons/com.easytier.core.plist"
 
-ET_ROOT_PREFIX="$ROOT_C" ET_OS_OVERRIDE=linux "${ROOT_C}/usr/local/bin/et" migrate >/dev/null
+ET_ROOT_PREFIX="$ROOT_C" ET_OS_OVERRIDE=linux ET_INIT_OVERRIDE=none "${ROOT_C}/usr/local/bin/et" migrate >/dev/null
 [ -f "${ROOT_C}/etc/easytier/legacy-imported.toml" ] || fail "Legacy config backup missing"
 [ ! -f "${ROOT_C}/usr/local/sbin/easytier.sh" ] || fail "Legacy easytier.sh was not cleaned"
-pass "Legacy migration helper (et migrate) backs up old TOML and cleans legacy script"
+[ ! -f "${ROOT_C}/Library/LaunchDaemons/com.easytier.core.plist" ] || fail "Legacy com.easytier.core.plist was not cleaned"
+pass "Legacy migration helper (et migrate) backs up old TOML and cleans legacy script/plist"
 
 # 12. Uninstall cleanup in isolated root prefix
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_INIT_OVERRIDE=none "$ET_CMD" uninstall --yes >/dev/null

@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="1.2.0"
+MANAGER_VERSION="1.2.1"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -1210,6 +1210,22 @@ is_service_enabled() {
   esac
 }
 
+cleanup_conflicting_legacy_daemons() {
+  local legacy_plist legacy_label
+  for legacy_label in "com.easytier.core" "com.easytier.service" "com.easytier.daemon"; do
+    legacy_plist="${ET_ROOT_PREFIX}/Library/LaunchDaemons/${legacy_label}.plist"
+    if [ -f "$legacy_plist" ]; then
+      info "检测到旧版冲突 LaunchDaemon (${legacy_plist})，正在自动停用并清理..."
+      if [ "$(detect_init_system)" = "launchd" ] && command -v launchctl >/dev/null 2>&1; then
+        launchctl bootout "system/${legacy_label}" >/dev/null 2>&1 || true
+        launchctl unload "$legacy_plist" >/dev/null 2>&1 || true
+      fi
+      rm -f "$legacy_plist"
+      ok "已移除冲突的旧版守护配置: ${legacy_plist}"
+    fi
+  done
+}
+
 service_start() {
   load_state
   [ -x "$CORE_BIN" ] || die "尚未安装 EasyTier 核心二进制，请先执行 'et install'"
@@ -1219,6 +1235,7 @@ service_start() {
     [ -f "$CONFIG_FILE" ] || die "尚未生成组网配置文件 (${CONFIG_FILE})，请先执行 'et setup' 或 'et join-web'"
   fi
 
+  cleanup_conflicting_legacy_daemons
   install_service_definition
 
   local init_sys
@@ -2243,6 +2260,13 @@ migrate_legacy_installation() {
     found_legacy=1
     rm -f "${SBIN_DIR}/easytier.sh"
     ok "已移除旧版第三方脚本文件: ${SBIN_DIR}/easytier.sh"
+  fi
+
+  if [ -f "${ET_ROOT_PREFIX}/Library/LaunchDaemons/com.easytier.core.plist" ] \
+    || [ -f "${ET_ROOT_PREFIX}/Library/LaunchDaemons/com.easytier.service.plist" ]
+  then
+    found_legacy=1
+    cleanup_conflicting_legacy_daemons
   fi
 
   if [ -f "${BIN_DIR}/et" ]; then
