@@ -1,6 +1,7 @@
 # ==============================================================================
-# EasyTier Manager for Windows (et) v2.0.0
+# EasyTier Manager for Windows (et) v2.0.1
 # Clean-room Windows installer, multi-tunnel configurator, and ET-Web client/hub
+# Pure 7-bit ASCII source with runtime Unicode decoding (PS 5.1 GBK/ANSI safe)
 # Compatible with Windows PowerShell 5.1+ and PowerShell 7+
 # Repository: https://github.com/jimzeng99-cyber/easytier-installer
 # License: MIT
@@ -14,7 +15,7 @@ try {
 } catch {
 }
 
-$Script:ManagerVersion = '2.0.0'
+$Script:ManagerVersion = '2.0.1'
 $Script:RepoOwner      = 'jimzeng99-cyber'
 $Script:RepoName       = 'easytier-installer'
 $Script:RepoBranch     = 'main'
@@ -100,8 +101,8 @@ function Update-UiLang {
 
 function Select-Text {
     param([string]$Zh, [string]$En)
-    if ($Script:UiLang -eq 'zh') { return $Zh }
-    return $En
+    if ($Script:UiLang -eq 'zh') { return [regex]::Unescape($Zh) }
+    return [regex]::Unescape($En)
 }
 
 function Read-ManagerState {
@@ -196,7 +197,7 @@ function Assert-Admin {
     param([string[]]$ForwardArgs)
     if (Test-IsAdmin) { return }
     if ([Environment]::UserInteractive -and $PSCommandPath) {
-        Write-Info (Select-Text '需要管理员权限，正在请求 UAC 提权...' 'Administrator privileges required; requesting UAC elevation...')
+        Write-Info (Select-Text '\u9700\u8981\u7ba1\u7406\u5458\u6743\u9650\uff0c\u6b63\u5728\u8bf7\u6c42 UAC \u63d0\u6743...' 'Administrator privileges required; requesting UAC elevation...')
         $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
         if ($ForwardArgs -and $ForwardArgs.Count -gt 0) {
             foreach ($a in $ForwardArgs) {
@@ -206,7 +207,7 @@ function Assert-Admin {
         Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs
         exit 0
     }
-    Stop-WithError (Select-Text '请以管理员身份运行 PowerShell 后再执行此命令' 'Please run this command from an elevated Administrator PowerShell')
+    Stop-WithError (Select-Text '\u8bf7\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c PowerShell \u540e\u518d\u6267\u884c\u6b64\u547d\u4ee4' 'Please run this command from an elevated Administrator PowerShell')
 }
 
 function Read-DefaultLine {
@@ -271,7 +272,7 @@ function Get-LatestVersionTag {
         if ($resp -and $resp.tag_name) { return [string]$resp.tag_name }
     } catch {
     }
-    Stop-WithError (Select-Text '无法获取 EasyTier 最新版本号，请检查网络或设置代理 (et proxy)' 'Failed to query latest EasyTier version; check network or configure mirror via et proxy')
+    Stop-WithError (Select-Text '\u65e0\u6cd5\u83b7\u53d6 EasyTier \u6700\u65b0\u7248\u672c\u53f7\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u6216\u8bbe\u7f6e\u4ee3\u7406 (et proxy)' 'Failed to query latest EasyTier version; check network or configure mirror via et proxy')
 }
 
 function Test-AssetChecksum {
@@ -301,7 +302,7 @@ function Test-AssetChecksum {
         Write-Warn "Actual   SHA-256: $actual"
         return $false
     }
-    Write-Ok ((Select-Text 'SHA-256 完整性校验通过' 'SHA-256 checksum verified') + " ($($actual.Substring(0, 16))...)")
+    Write-Ok ((Select-Text 'SHA-256 \u5b8c\u6574\u6027\u6821\u9a8c\u901a\u8fc7' 'SHA-256 checksum verified') + " ($($actual.Substring(0, 16))...)")
     return $true
 }
 
@@ -345,7 +346,7 @@ function Ensure-FirewallRule {
         $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
         if (-not $existing) {
             New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Program $Script:CoreExe -Action Allow -Profile Any | Out-Null
-            Write-Ok (Select-Text '已自动添加 Windows 防火墙放行规则' 'Added Windows Defender Firewall allow rule for EasyTier')
+            Write-Ok (Select-Text '\u5df2\u81ea\u52a8\u6dfb\u52a0 Windows \u9632\u706b\u5899\u653e\u884c\u89c4\u5219' 'Added Windows Defender Firewall allow rule for EasyTier')
         }
     } catch {
     }
@@ -355,7 +356,7 @@ function Install-EasyTierCore {
     param([string]$TargetVersion = '')
     Read-ManagerState
     if (-not $TargetVersion) {
-        Write-Info (Select-Text '正在查询 EasyTier 官方最新版本...' 'Querying latest official EasyTier release...')
+        Write-Info (Select-Text '\u6b63\u5728\u67e5\u8be2 EasyTier \u5b98\u65b9\u6700\u65b0\u7248\u672c...' 'Querying latest official EasyTier release...')
         $TargetVersion = Get-LatestVersionTag
     }
     if (-not $TargetVersion.StartsWith('v')) {
@@ -374,17 +375,17 @@ function Install-EasyTierCore {
         $zipPath  = Join-Path $tempDir $assetName
         $sumsPath = Join-Path $tempDir 'SHA256SUMS'
 
-        Write-Info ((Select-Text '目标版本' 'Target release') + ": $TargetVersion (windows/$(Get-WindowsArch))")
-        Write-Info ((Select-Text '下载地址' 'Download URL') + ": $zipUrl")
+        Write-Info ((Select-Text '\u76ee\u6807\u7248\u672c' 'Target release') + ": $TargetVersion (windows/$(Get-WindowsArch))")
+        Write-Info ((Select-Text '\u4e0b\u8f7d\u5730\u5740' 'Download URL') + ": $zipUrl")
 
         Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
         try {
             Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing
             if (-not (Test-AssetChecksum -ArchivePath $zipPath -AssetName $assetName -SumsPath $sumsPath)) {
-                Stop-WithError (Select-Text 'SHA-256 校验未通过，已中止安装' 'SHA-256 verification failed; aborting installation')
+                Stop-WithError (Select-Text 'SHA-256 \u6821\u9a8c\u672a\u901a\u8fc7\uff0c\u5df2\u4e2d\u6b62\u5b89\u88c5' 'SHA-256 verification failed; aborting installation')
             }
         } catch {
-            Write-Warn (Select-Text '未能下载 SHA256SUMS，跳过远程校验' 'Could not download SHA256SUMS; skipping checksum')
+            Write-Warn (Select-Text '\u672a\u80fd\u4e0b\u8f7d SHA256SUMS\uff0c\u8df3\u8fc7\u8fdc\u7a0b\u6821\u9a8c' 'Could not download SHA256SUMS; skipping checksum')
         }
 
         $extractDir = Join-Path $tempDir 'extracted'
@@ -398,7 +399,7 @@ function Install-EasyTierCore {
 
         $wasRunning = Test-NodeServiceRunning
         if ($wasRunning) {
-            Write-Info (Select-Text '升级前暂停正在运行的节点服务...' 'Stopping running EasyTier service before upgrade...')
+            Write-Info (Select-Text '\u5347\u7ea7\u524d\u6682\u505c\u6b63\u5728\u8fd0\u884c\u7684\u8282\u70b9\u670d\u52a1...' 'Stopping running EasyTier service before upgrade...')
             Stop-NodeService
             Start-Sleep -Seconds 2
         }
@@ -601,7 +602,7 @@ function Test-NodeServiceRunning {
 
 function Register-NodeWindowsService {
     if (-not (Test-Path -LiteralPath $Script:CoreExe) -or -not (Test-Path -LiteralPath $Script:CliExe)) {
-        Stop-WithError (Select-Text '尚未安装 EasyTier 核心组件，请先运行 et install' 'EasyTier binaries not found; run "et install" first')
+        Stop-WithError (Select-Text '\u5c1a\u672a\u5b89\u88c5 EasyTier \u6838\u5fc3\u7ec4\u4ef6\uff0c\u8bf7\u5148\u8fd0\u884c et install' 'EasyTier binaries not found; run "et install" first')
     }
     New-Item -ItemType Directory -Path $Script:ConfDir -Force | Out-Null
     New-Item -ItemType Directory -Path $Script:NodeStateDir -Force | Out-Null
@@ -635,15 +636,15 @@ function Start-NodeService {
     Read-ManagerState
     if ($Script:NodeMode -eq 'web') {
         if (-not $Script:WebConfigServer) {
-            Stop-WithError (Select-Text '尚未配置 ET-Web 服务器地址，请先运行 et join-web' 'ET-Web server URI not set; run "et join-web" first')
+            Stop-WithError (Select-Text '\u5c1a\u672a\u914d\u7f6e ET-Web \u670d\u52a1\u5668\u5730\u5740\uff0c\u8bf7\u5148\u8fd0\u884c et join-web' 'ET-Web server URI not set; run "et join-web" first')
         }
     } elseif (-not (Test-Path -LiteralPath $Script:ConfigFile)) {
-        Stop-WithError (Select-Text '尚未生成 config.toml，请先运行 et setup 或 et join-web' 'config.toml not found; run "et setup" or "et join-web" first')
+        Stop-WithError (Select-Text '\u5c1a\u672a\u751f\u6210 config.toml\uff0c\u8bf7\u5148\u8fd0\u884c et setup \u6216 et join-web' 'config.toml not found; run "et setup" or "et join-web" first')
     }
 
     Register-NodeWindowsService
     Start-Service -Name 'easytier'
-    Write-Ok ((Select-Text 'EasyTier 系统服务已启动并设为开机自启' 'EasyTier Windows service started and set to Automatic') + " (mode: $($Script:NodeMode))")
+    Write-Ok ((Select-Text 'EasyTier \u7cfb\u7edf\u670d\u52a1\u5df2\u542f\u52a8\u5e76\u8bbe\u4e3a\u5f00\u673a\u81ea\u542f' 'EasyTier Windows service started and set to Automatic') + " (mode: $($Script:NodeMode))")
 }
 
 function Stop-NodeService {
@@ -651,13 +652,13 @@ function Stop-NodeService {
     if ($svc -and $svc.Status -ne 'Stopped') {
         Stop-Service -Name 'easytier' -Force -ErrorAction SilentlyContinue
     }
-    Write-Ok (Select-Text 'EasyTier 系统服务已停止' 'EasyTier Windows service stopped')
+    Write-Ok (Select-Text 'EasyTier \u7cfb\u7edf\u670d\u52a1\u5df2\u505c\u6b62' 'EasyTier Windows service stopped')
 }
 
 function Show-NodeStatus {
     $svc = Get-Service -Name 'easytier' -ErrorAction SilentlyContinue
     if (-not $svc) {
-        Write-Warn (Select-Text '系统服务 easytier 尚未注册' 'Windows service "easytier" is not registered yet')
+        Write-Warn (Select-Text '\u7cfb\u7edf\u670d\u52a1 easytier \u5c1a\u672a\u6ce8\u518c' 'Windows service "easytier" is not registered yet')
         return
     }
     $svc | Format-List Name, DisplayName, Status, StartType
@@ -697,7 +698,7 @@ function Invoke-JoinWebCli {
     }
 
     if ([string]::IsNullOrWhiteSpace($srv) -or $srv -match '\s') {
-        Stop-WithError (Select-Text '必须指定有效的 --server <URI>' 'Valid --server <URI> is required')
+        Stop-WithError (Select-Text '\u5fc5\u987b\u6307\u5b9a\u6709\u6548\u7684 --server <URI>' 'Valid --server <URI> is required')
     }
 
     $Script:NodeMode = 'web'
@@ -706,7 +707,7 @@ function Invoke-JoinWebCli {
     Save-ManagerState
     New-Item -ItemType Directory -Path $Script:NodeStateDir -Force | Out-Null
 
-    Write-Ok ((Select-Text '已配置 ET-Web 受管客户端' 'Configured ET-Web managed client') + ": $srv")
+    Write-Ok ((Select-Text '\u5df2\u914d\u7f6e ET-Web \u53d7\u7ba1\u5ba2\u6237\u7aef' 'Configured ET-Web managed client') + ": $srv")
     if (-not $noStart -and $env:ET_NO_SERVICE_START -ne '1') {
         if (-not (Test-Path -LiteralPath $Script:CoreExe)) {
             Install-EasyTierCore
@@ -804,7 +805,7 @@ function Set-ManagerLanguage {
     switch ($l) {
         { $_ -in @('zh', 'cn') } {
             $Script:SavedUiLang = 'zh'; Update-UiLang; Save-ManagerState
-            Write-Ok '界面语言已切换为: 简体中文 (zh)'
+            Write-Ok (Select-Text '\u754c\u9762\u8bed\u8a00\u5df2\u5207\u6362\u4e3a: \u7b80\u4f53\u4e2d\u6587 (zh)' 'Interface language set to: Chinese (zh)')
         }
         'en' {
             $Script:SavedUiLang = 'en'; Update-UiLang; Save-ManagerState
@@ -812,12 +813,12 @@ function Set-ManagerLanguage {
         }
         'auto' {
             $Script:SavedUiLang = ''; Update-UiLang; Save-ManagerState
-            Write-Ok (Select-Text '已恢复自动识别系统语言' 'Restored automatic system language detection')
+            Write-Ok (Select-Text '\u5df2\u6062\u590d\u81ea\u52a8\u8bc6\u522b\u7cfb\u7edf\u8bed\u8a00' 'Restored automatic system language detection')
         }
         '' {
             $Script:SavedUiLang = if ($Script:UiLang -eq 'zh') { 'en' } else { 'zh' }
             Update-UiLang; Save-ManagerState
-            Write-Ok (Select-Text '界面语言已切换为: 简体中文' 'Interface language switched to: English')
+            Write-Ok (Select-Text '\u754c\u9762\u8bed\u8a00\u5df2\u5207\u6362\u4e3a: \u7b80\u4f53\u4e2d\u6587' 'Interface language switched to: English')
         }
         default {
             Stop-WithError 'Usage: et lang [zh|en|auto]'
@@ -828,7 +829,7 @@ function Set-ManagerLanguage {
 function Uninstall-EasyTierAll {
     param([bool]$ForceYes = $false)
     if (-not $ForceYes) {
-        if (-not (Read-YesNo (Select-Text '确认彻底卸载本机 EasyTier 服务与配置文件吗？' 'Completely uninstall EasyTier service, binaries, and configs?') $false)) {
+        if (-not (Read-YesNo (Select-Text '\u786e\u8ba4\u5f7b\u5e95\u5378\u8f7d\u672c\u673a EasyTier \u670d\u52a1\u4e0e\u914d\u7f6e\u6587\u4ef6\u5417\uff1f' 'Completely uninstall EasyTier service, binaries, and configs?') $false)) {
             return
         }
     }
@@ -840,7 +841,7 @@ function Uninstall-EasyTierAll {
     }
     Remove-Item -LiteralPath $Script:ConfDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $Script:InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Ok (Select-Text 'EasyTier 已彻底卸载干净' 'EasyTier completely uninstalled')
+    Write-Ok (Select-Text 'EasyTier \u5df2\u5f7b\u5e95\u5378\u8f7d\u5e72\u51c0' 'EasyTier completely uninstalled')
 }
 
 function Show-InteractiveMenu {
@@ -850,47 +851,47 @@ function Show-InteractiveMenu {
         $coreVer = if (Test-Path -LiteralPath $Script:CoreExe) {
             try { (& $Script:CoreExe --version | Select-Object -First 1) } catch { 'installed' }
         } else {
-            Select-Text '未安装' 'not installed'
+            Select-Text '\u672a\u5b89\u88c5' 'not installed'
         }
-        $runText = if (Test-NodeServiceRunning) { Select-Text '运行中' 'Running' } else { Select-Text '未运行' 'Stopped' }
+        $runText = if (Test-NodeServiceRunning) { Select-Text '\u8fd0\u884c\u4e2d' 'Running' } else { Select-Text '\u672a\u8fd0\u884c' 'Stopped' }
         $modeDesc = if ($Script:NodeMode -eq 'web') { "ET-Web ($($Script:WebConfigServer))" } else { "TOML ($($Script:ConfigFile))" }
 
         Write-Host ''
         Write-Host '============================================================' -ForegroundColor Cyan
-        Write-Host ("  " + (Select-Text 'EasyTier Windows 管理控制台' 'EasyTier Windows Manager') + " (et v$($Script:ManagerVersion))") -ForegroundColor White
+        Write-Host ("  " + (Select-Text 'EasyTier Windows \u7ba1\u7406\u63a7\u5236\u53f0' 'EasyTier Windows Manager') + " (et v$($Script:ManagerVersion))") -ForegroundColor White
         Write-Host "  Repo     : https://github.com/$($Script:RepoOwner)/$($Script:RepoName)"
         Write-Host '------------------------------------------------------------' -ForegroundColor Cyan
         Write-Host ("  Platform : windows / $(Get-WindowsArch) [Lang: $($Script:UiLang)]")
         Write-Host ("  Core     : $coreVer")
         Write-Host ("  Service  : $runText | $modeDesc")
         Write-Host '============================================================' -ForegroundColor Cyan
-        Write-Host ("  1) " + (Select-Text '安装 / 更新官方 EasyTier 核心组件' 'Install / Upgrade Official EasyTier Binaries'))
-        Write-Host ("  2) " + (Select-Text '接入 ET-Web 集中管理面板 (推荐)' 'Join ET-Web Console (Managed Client Mode)'))
-        Write-Host ("  3) " + (Select-Text '引导配置本地多隧道 config.toml' 'Interactive Local Multi-Tunnel Setup'))
-        Write-Host ("  4) " + (Select-Text '启动 / 重启系统服务' 'Start / Restart Windows Service'))
-        Write-Host ("  5) " + (Select-Text '停止系统服务' 'Stop Windows Service'))
-        Write-Host ("  6) " + (Select-Text '查看组网状态 (节点 / 对端隧道 / 路由表)' 'Inspect Live Mesh Status (Node / Peers / Routes)'))
-        Write-Host ("  7) " + (Select-Text '切换语言 / Switch Language (中文 <-> English)' 'Switch Language / 切换语言 (English <-> 中文)'))
-        Write-Host ("  8) " + (Select-Text '彻底卸载 EasyTier' 'Complete Uninstall'))
-        Write-Host ("  0) " + (Select-Text '退出' 'Exit'))
+        Write-Host ("  1) " + (Select-Text '\u5b89\u88c5 / \u66f4\u65b0\u5b98\u65b9 EasyTier \u6838\u5fc3\u7ec4\u4ef6' 'Install / Upgrade Official EasyTier Binaries'))
+        Write-Host ("  2) " + (Select-Text '\u63a5\u5165 ET-Web \u96c6\u4e2d\u7ba1\u7406\u9762\u677f (\u63a8\u8350)' 'Join ET-Web Console (Managed Client Mode)'))
+        Write-Host ("  3) " + (Select-Text '\u5f15\u5bfc\u914d\u7f6e\u672c\u5730\u591a\u96a7\u9053 config.toml' 'Interactive Local Multi-Tunnel Setup'))
+        Write-Host ("  4) " + (Select-Text '\u542f\u52a8 / \u91cd\u542f\u7cfb\u7edf\u670d\u52a1' 'Start / Restart Windows Service'))
+        Write-Host ("  5) " + (Select-Text '\u505c\u6b62\u7cfb\u7edf\u670d\u52a1' 'Stop Windows Service'))
+        Write-Host ("  6) " + (Select-Text '\u67e5\u770b\u7ec4\u7f51\u72b6\u6001 (\u8282\u70b9 / \u5bf9\u7aef\u96a7\u9053 / \u8def\u7531\u8868)' 'Inspect Live Mesh Status (Node / Peers / Routes)'))
+        Write-Host ("  7) " + (Select-Text '\u5207\u6362\u8bed\u8a00 / Switch Language (\u4e2d\u6587 <-> English)' 'Switch Language / \u5207\u6362\u8bed\u8a00 (English <-> \u4e2d\u6587)'))
+        Write-Host ("  8) " + (Select-Text '\u5f7b\u5e95\u5378\u8f7d EasyTier' 'Complete Uninstall'))
+        Write-Host ("  0) " + (Select-Text '\u9000\u51fa' 'Exit'))
         Write-Host '------------------------------------------------------------' -ForegroundColor Cyan
 
-        $c = Read-DefaultLine (Select-Text '请输入编号 [0-8]' 'Select option [0-8]') ''
+        $c = Read-DefaultLine (Select-Text '\u8bf7\u8f93\u5165\u7f16\u53f7 [0-8]' 'Select option [0-8]') ''
         switch ($c) {
             '1' { Install-EasyTierCore; Read-Host 'Press Enter...' | Out-Null }
             '2' {
-                $u = Read-DefaultLine (Select-Text '输入 ET-Web 服务器地址 (如 tcp://et4.example.com:22020/账号)' 'Enter ET-Web server URI (e.g. tcp://et4.example.com:22020/user)') $Script:WebConfigServer
-                $h = Read-DefaultLine (Select-Text '自定义主机名 (留空使用系统电脑名)' 'Custom hostname (Enter for system hostname)') $Script:WebNodeHostname
+                $u = Read-DefaultLine (Select-Text '\u8f93\u5165 ET-Web \u670d\u52a1\u5668\u5730\u5740 (\u5982 tcp://et4.example.com:22020/\u8d26\u53f7)' 'Enter ET-Web server URI (e.g. tcp://et4.example.com:22020/user)') $Script:WebConfigServer
+                $h = Read-DefaultLine (Select-Text '\u81ea\u5b9a\u4e49\u4e3b\u673a\u540d (\u7559\u7a7a\u4f7f\u7528\u7cfb\u7edf\u7535\u8111\u540d)' 'Custom hostname (Enter for system hostname)') $Script:WebNodeHostname
                 $jArgs = @('--server', $u)
                 if ($h) { $jArgs += @('--hostname', $h) }
                 Invoke-JoinWebCli -CliArgs $jArgs
                 Read-Host 'Press Enter...' | Out-Null
             }
             '3' {
-                $nn = Read-DefaultLine (Select-Text '网络名称 (network_name)' 'Network name') ''
-                $ns = Read-DefaultLine (Select-Text '网络密钥 (network_secret)' 'Network secret') ''
-                $ip = Read-DefaultLine (Select-Text '固定虚拟 IPv4 (留空自动 DHCP)' 'Static IPv4 (Enter for DHCP)') ''
-                $pr = Read-DefaultLine (Select-Text '对端地址 (如 wss://host:11012)' 'Peer URI (e.g. wss://host:11012)') $Script:DefaultPeer
+                $nn = Read-DefaultLine (Select-Text '\u7f51\u7edc\u540d\u79f0 (network_name)' 'Network name') ''
+                $ns = Read-DefaultLine (Select-Text '\u7f51\u7edc\u5bc6\u94a5 (network_secret)' 'Network secret') ''
+                $ip = Read-DefaultLine (Select-Text '\u56fa\u5b9a\u865a\u62df IPv4 (\u7559\u7a7a\u81ea\u52a8 DHCP)' 'Static IPv4 (Enter for DHCP)') ''
+                $pr = Read-DefaultLine (Select-Text '\u5bf9\u7aef\u5730\u5740 (\u5982 wss://host:11012)' 'Peer URI (e.g. wss://host:11012)') $Script:DefaultPeer
                 $sArgs = @('--name', $nn, '--secret', $ns, '--latency-first')
                 if ($ip) { $sArgs += @('--ipv4', $ip) } else { $sArgs += '--dhcp' }
                 if ($pr -and $pr -ne 'none') { $sArgs += @('--peer', $pr) }

@@ -43,7 +43,7 @@ trap 'rm -rf "$SANDBOX"' EXIT
 export ET_SKIP_ROOT_CHECK=1
 export NO_COLOR=1
 
-# 1. Bash syntax checks
+# 1. Bash syntax checks & PowerShell 7-bit ASCII safety check (PS 5.1 GBK safe)
 for script in \
   "${PROJECT_ROOT}/easytier-manager.sh" \
   "${PROJECT_ROOT}/install.sh" \
@@ -52,7 +52,16 @@ for script in \
 do
   bash -n "$script" || fail "Syntax error in ${script}"
 done
-pass "All shell scripts pass bash -n syntax validation"
+for ps_file in \
+  "${PROJECT_ROOT}/easytier-manager.ps1" \
+  "${PROJECT_ROOT}/install.ps1" \
+  "${PROJECT_ROOT}/tests/run_tests.ps1"
+do
+  if [ -n "$(LC_ALL=C tr -d '\000-\177' < "$ps_file")" ]; then
+    fail "Non-ASCII bytes found in ${ps_file} (breaks Windows PowerShell 5.1 ANSI/GBK parser)"
+  fi
+done
+pass "All shell scripts pass bash -n and all .ps1 files are pure 7-bit ASCII"
 
 # 2. Clean-room hygiene audit (no third-party script links or leaked paths)
 FORBIDDEN_REGEX="ceocok|onekeyeasytier|c\\.cococ|sallyzeng"
@@ -73,13 +82,13 @@ ET_CMD="${ROOT_A}/usr/local/bin/et"
 
 VER_EN="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="en_US.UTF-8" LANG="en_US.UTF-8" "$ET_CMD" version)"
 case "$VER_EN" in
-  *"easytier-manager  : v2.0.0 (lang=en)"*) ;;
+  *"easytier-manager  : v2.0.1 (lang=en)"*) ;;
   *) fail "Unexpected English auto-detect output: ${VER_EN}" ;;
 esac
 
 VER_ZH="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="zh_CN.UTF-8" LANG="zh_CN.UTF-8" "$ET_CMD" version)"
 case "$VER_ZH" in
-  *"easytier-manager  : v2.0.0 (lang=zh)"*) ;;
+  *"easytier-manager  : v2.0.1 (lang=zh)"*) ;;
   *) fail "Unexpected Chinese auto-detect output: ${VER_ZH}" ;;
 esac
 

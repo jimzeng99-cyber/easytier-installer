@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="2.0.0"
+MANAGER_VERSION="2.0.1"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"

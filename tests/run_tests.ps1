@@ -43,6 +43,12 @@ try {
         (Join-Path $ProjectRoot 'install.ps1'),
         (Join-Path $ProjectRoot 'tests\run_tests.ps1')
     )) {
+        $rawPsBytes = [System.IO.File]::ReadAllBytes($scriptPath)
+        foreach ($b in $rawPsBytes) {
+            if ($b -gt 127) {
+                Fail-Test "Non-ASCII byte ($b) in ${scriptPath} breaks Windows PowerShell 5.1 GBK/ANSI parsing"
+            }
+        }
         $tokens = $null
         $errors = $null
         [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors) | Out-Null
@@ -50,7 +56,7 @@ try {
             Fail-Test "Syntax error in ${scriptPath}: $($errors[0].Message)"
         }
     }
-    Pass-Test 'All PowerShell scripts pass AST syntax parser validation'
+    Pass-Test 'All PowerShell scripts are pure 7-bit ASCII and pass AST parser validation'
 
     # 2. Bootstrap install.ps1 in isolated sandbox root
     $RootA = Join-Path $Sandbox 'root_a'
@@ -64,13 +70,13 @@ try {
     if (-not (Test-Path -LiteralPath $EtCmd))      { Fail-Test 'et.cmd shortcut was not created' }
 
     $verEn = (& $ManagerPs1 version) -join "`n"
-    if ($verEn -notmatch 'v2\.0\.0 \(lang=en\)') {
+    if ($verEn -notmatch 'v2\.0\.1 \(lang=en\)') {
         Fail-Test "Unexpected English version output: $verEn"
     }
 
     $env:ET_LANG = 'zh_CN'
     $verZh = (& $ManagerPs1 version) -join "`n"
-    if ($verZh -notmatch 'v2\.0\.0 \(lang=zh\)') {
+    if ($verZh -notmatch 'v2\.0\.1 \(lang=zh\)') {
         Fail-Test "Unexpected Chinese version output: $verZh"
     }
     $env:ET_LANG = ''

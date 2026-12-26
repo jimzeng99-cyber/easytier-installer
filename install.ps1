@@ -1,5 +1,5 @@
 # ==============================================================================
-# EasyTier Windows One-Click Bootstrap Installer (install.ps1) v2.0.0
+# EasyTier Windows One-Click Bootstrap Installer (install.ps1) v2.0.1
 # Usage (Run in elevated Administrator PowerShell):
 #   irm https://raw.githubusercontent.com/jimzeng99-cyber/easytier-installer/main/install.ps1 | iex
 # Optional one-line ET-Web enrollment:
@@ -95,10 +95,18 @@ if ($env:ET_SKIP_BINARY_INSTALL -ne '1' -and -not $RootPrefix) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ManagerDest install
 }
 
-if ($env:ET_SERVER) {
-    $joinArgs = @('join-web', '--server', $env:ET_SERVER)
+$serverTarget = if ($env:ET_SERVER) { $env:ET_SERVER.Trim() } else { '' }
+if ($serverTarget -and ($serverTarget -match 'your-et-web\.example\.com' -or $serverTarget -match 'your_username')) {
+    Write-Host '[easytier-installer] WARN: Ignoring placeholder ET_SERVER value; launching interactive menu instead.' -ForegroundColor Yellow
+    $serverTarget = ''
+    $env:ET_SERVER = ''
+}
+
+if ($serverTarget) {
+    $joinArgs = @('join-web', '--server', $serverTarget)
     if ($env:ET_HOSTNAME) { $joinArgs += @('--hostname', $env:ET_HOSTNAME) }
     if ($RootPrefix) { $joinArgs += '--no-start' }
+    $env:ET_SERVER = ''
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ManagerDest @joinArgs
 } elseif ($env:ET_NO_MENU -ne '1' -and -not $RootPrefix -and [Environment]::UserInteractive) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ManagerDest menu
