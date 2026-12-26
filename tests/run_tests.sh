@@ -82,13 +82,13 @@ ET_CMD="${ROOT_A}/usr/local/bin/et"
 
 VER_EN="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="en_US.UTF-8" LANG="en_US.UTF-8" "$ET_CMD" version)"
 case "$VER_EN" in
-  *"easytier-manager  : v2.1.0 (lang=en)"*) ;;
+  *"easytier-manager  : v2.2.0 (lang=en)"*) ;;
   *) fail "Unexpected English auto-detect output: ${VER_EN}" ;;
 esac
 
 VER_ZH="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="zh_CN.UTF-8" LANG="zh_CN.UTF-8" "$ET_CMD" version)"
 case "$VER_ZH" in
-  *"easytier-manager  : v2.1.0 (lang=zh)"*) ;;
+  *"easytier-manager  : v2.2.0 (lang=zh)"*) ;;
   *) fail "Unexpected Chinese auto-detect output: ${VER_ZH}" ;;
 esac
 
@@ -292,31 +292,36 @@ if command -v plutil >/dev/null 2>&1; then
 fi
 pass "Self-hosted ET-Web server setup, registration lock, and service definitions verified"
 
-# 11. Mesh-only dual-stack SOCKS5 (et socks5) service rendering
-MOCK_MS="${SANDBOX}/mock-microsocks"
-printf '#!/bin/sh\nexit 0\n' > "$MOCK_MS"
-chmod +x "$MOCK_MS"
+# 11. Mesh-only high-speed dual-stack proxy (et socks5 via sing-box)
+MOCK_SB="${SANDBOX}/mock-sing-box"
+printf '#!/bin/sh\nexit 0\n' > "$MOCK_SB"
+chmod +x "$MOCK_SB"
 
-ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" socks5 \
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" "$ET_CMD" socks5 \
   --bind "192.168.240.200" \
   --port "7890" \
-  --prefer-ipv6 \
   --no-start >/dev/null
 
+S5_JSON="${ROOT_A}/etc/easytier/socks5.json"
 S5_SYS="${SANDBOX}/et-socks5.service"
 S5_OPENRC="${SANDBOX}/et-socks5.openrc"
 S5_PLIST="${SANDBOX}/io.easytier.socks5.plist"
 
-ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" render-service socks5-systemd > "$S5_SYS"
-ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" render-service socks5-openrc > "$S5_OPENRC"
-ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" render-service socks5-launchd > "$S5_PLIST"
+[ -f "$S5_JSON" ] || fail "socks5.json was not generated"
+assert_contains "$S5_JSON" '"listen": "192.168.240.200"' "socks5.json VIP listen"
+assert_contains "$S5_JSON" '"listen_port": 7890' "socks5.json port"
+assert_contains "$S5_JSON" '"type": "mixed"' "socks5.json mixed inbound"
 
-assert_contains "$S5_SYS" "-i 192.168.240.200 -p 7890" "socks5 systemd VIP bind"
-assert_contains "$S5_OPENRC" 'command_args="-i 192.168.240.200 -p 7890"' "socks5 openrc VIP bind"
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" "$ET_CMD" render-service socks5-systemd > "$S5_SYS"
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" "$ET_CMD" render-service socks5-openrc > "$S5_OPENRC"
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" "$ET_CMD" render-service socks5-launchd > "$S5_PLIST"
+
+assert_contains "$S5_SYS" "run -c ${S5_JSON}" "socks5 systemd sing-box run"
+assert_contains "$S5_OPENRC" "run -c ${S5_JSON}" "socks5 openrc sing-box run"
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$S5_PLIST" >/dev/null || fail "socks5-launchd plist failed plutil -lint"
 fi
-pass "Mesh-only dual-stack SOCKS5 (et socks5) VIP binding and service definitions verified"
+pass "Mesh-only high-speed dual-stack proxy (sing-box) VIP config and service definitions verified"
 
 # 12. Legacy script migration helper (et migrate)
 ROOT_C="${SANDBOX}/root_c"

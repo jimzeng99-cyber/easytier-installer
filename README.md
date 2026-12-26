@@ -87,16 +87,16 @@ sudo et web setup \
   et join-web --server "tcp://et4.example.com:22020/your_username"
   ```
 
-### 3. Enable Safe Mesh-Only Dual-Stack SOCKS5 Exit (一键开启仅限内网的双栈 SOCKS5 代理)
+### 3. Enable Safe Mesh-Only High-Speed Dual-Stack Proxy (一键开启内网高速双栈代理)
 
-EasyTier's built-in `--socks5` binds to `0.0.0.0` (exposing an unauthenticated port on public VPSes) and only forwards IPv4 targets. Use `et socks5` on any Linux exit VPS to automatically bind a lightweight `microsocks` daemon **strictly to your private EasyTier virtual IPv4** (`192.168.x.x:7890`) — completely invisible to public port scanners while supporting full native **IPv4 + IPv6** outbound browsing and EasyTier `QUIC` acceleration:
+EasyTier's built-in `--socks5` binds to `0.0.0.0` (exposing an unauthenticated port on public VPSes) and only forwards IPv4 targets. Use `et socks5` on any Linux exit VPS to automatically reuse local `sing-box` / `xray` (or auto-download official `sing-box`) bound **strictly to your private EasyTier virtual IPv4** (`192.168.x.x:7890`) — completely invisible to public scanners, featuring **automatic Happy Eyeballs IPv4/IPv6 selection** and Linux kernel zero-copy throughput:
 
 ```bash
-# Auto-detects this node's EasyTier virtual IPv4, enables IPv6-first exit & autostart
+# Auto-detects this node's EasyTier virtual IPv4 & starts high-speed mixed (SOCKS5 + HTTP) proxy
 sudo et socks5
 
-# Or customize port / IPv4-first preference / turn off:
-sudo et socks5 --port 7890 --prefer-ipv6
+# Customize port or turn off:
+sudo et socks5 --port 7890
 sudo et socks5 off
 ```
 

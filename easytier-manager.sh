@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# EasyTier Manager (et) v2.1.0
+# EasyTier Manager (et) v2.2.0
 # Clean-room cross-platform installer, multi-tunnel configurator, and ET-Web
 # fleet manager for EasyTier (Bilingual: Auto-detected Chinese / English)
 # Platforms: Linux (systemd, Alpine OpenRC) and macOS (launchd)
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="2.1.0"
+MANAGER_VERSION="2.2.0"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -53,6 +53,7 @@ STATE_FILE="${CONF_DIR}/manager.env"
 WEB_ENV_FILE="${CONF_DIR}/web.env"
 WEB_DB_FILE="${CONF_DIR}/et-web.db"
 SOCKS5_ENV_FILE="${CONF_DIR}/socks5.env"
+SOCKS5_JSON_FILE="${CONF_DIR}/socks5.json"
 
 CORE_BIN="${INSTALL_DIR}/bin/easytier-core"
 CLI_BIN="${INSTALL_DIR}/bin/easytier-cli"
@@ -109,7 +110,7 @@ WEB_DISABLE_REG="false"
 
 SOCKS5_BIND_IP=""
 SOCKS5_PORT="7890"
-SOCKS5_PREFER_IPV6="true"
+SOCKS5_ENGINE=""
 
 detect_system_lang() {
   if [ -n "${ET_LANG:-}" ]; then
@@ -262,9 +263,9 @@ load_socks5_state() {
           val="${val#\"}"
           val="${val%\"}"
           case "$key" in
-            SOCKS5_BIND_IP)     SOCKS5_BIND_IP="$val" ;;
-            SOCKS5_PORT)        SOCKS5_PORT="$val" ;;
-            SOCKS5_PREFER_IPV6) SOCKS5_PREFER_IPV6="$val" ;;
+            SOCKS5_BIND_IP) SOCKS5_BIND_IP="$val" ;;
+            SOCKS5_PORT)    SOCKS5_PORT="$val" ;;
+            SOCKS5_ENGINE)  SOCKS5_ENGINE="$val" ;;
           esac
           ;;
       esac
@@ -281,7 +282,7 @@ save_socks5_state() {
 # EasyTier Mesh-Only Dual-Stack SOCKS5 settings
 SOCKS5_BIND_IP="${SOCKS5_BIND_IP}"
 SOCKS5_PORT="${SOCKS5_PORT}"
-SOCKS5_PREFER_IPV6="${SOCKS5_PREFER_IPV6}"
+SOCKS5_ENGINE="${SOCKS5_ENGINE}"
 EOF
   umask "$old_umask"
   chmod 0600 "$SOCKS5_ENV_FILE"
@@ -2323,64 +2324,192 @@ manage_web_cli() {
 }
 
 # ------------------------------------------------------------------------------
-# Private Mesh-Only Dual-Stack SOCKS5 Service (microsocks via et socks5)
+# Private Mesh-Only Dual-Stack SOCKS5 Service (sing-box / xray via et socks5)
 # ------------------------------------------------------------------------------
 
-find_microsocks_bin() {
-  if [ -n "${ET_MICROSOCKS_BIN:-}" ]; then
-    printf '%s' "$ET_MICROSOCKS_BIN"
+detect_singbox_arch() {
+  local raw_arch="${ET_ARCH_OVERRIDE:-$(uname -m 2>/dev/null || echo unknown)}"
+  case "$raw_arch" in
+    x86_64|amd64)  printf 'amd64' ;;
+    aarch64|arm64) printf 'arm64' ;;
+    armv7l|armv7)  printf 'armv7' ;;
+    *) die "Unsupported CPU architecture for sing-box auto-download: $raw_arch" ;;
+  esac
+}
+
+find_existing_proxy_engine() {
+  if [ -n "${ET_SINGBOX_BIN:-}" ] && [ -x "${ET_SINGBOX_BIN}" ]; then
+    printf 'sing-box|%s' "$ET_SINGBOX_BIN"
     return 0
   fi
+
   local p
   for p in \
-    "$(command -v microsocks 2>/dev/null || true)" \
-    "/usr/bin/microsocks" \
-    "/usr/local/bin/microsocks" \
-    "/opt/homebrew/bin/microsocks"
+    "/etc/v2ray-agent/sing-box/sing-box" \
+    "${INSTALL_DIR}/bin/sing-box" \
+    "$(command -v sing-box 2>/dev/null || true)" \
+    "/usr/local/bin/sing-box" \
+    "/usr/bin/sing-box" \
+    "/opt/homebrew/bin/sing-box"
   do
     if [ -n "$p" ] && [ -x "$p" ]; then
-      printf '%s' "$p"
+      printf 'sing-box|%s' "$p"
       return 0
     fi
   done
-  printf '/usr/bin/microsocks'
+
+  for p in \
+    "/etc/v2ray-agent/xray/xray" \
+    "$(command -v xray 2>/dev/null || true)" \
+    "/usr/local/bin/xray" \
+    "/usr/bin/xray"
+  do
+    if [ -n "$p" ] && [ -x "$p" ]; then
+      printf 'xray|%s' "$p"
+      return 0
+    fi
+  done
+
+  return 1
 }
 
-ensure_microsocks_installed() {
-  local bin_path
-  bin_path="$(find_microsocks_bin)"
-  if [ -x "$bin_path" ]; then
+install_singbox_binary() {
+  ensure_dependencies
+  command -v tar >/dev/null 2>&1 || die "tar is required to extract sing-box"
+
+  local sb_os="linux"
+  if [ "$OS_TYPE" = "macos" ]; then
+    sb_os="darwin"
+  fi
+  local sb_arch
+  sb_arch="$(detect_singbox_arch)"
+
+  info "$(msg "未检测到现成 sing-box/xray，正在下载官方高性能 sing-box 内核..." "No local sing-box/xray found; downloading official sing-box engine...")"
+
+  local tag=""
+  tag="$(curl -fsSL --connect-timeout 10 "https://api.github.com/repos/SagerNet/sing-box/releases/latest" 2>/dev/null \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | head -n 1 || true)"
+
+  if [ -z "$tag" ]; then
+    local eff_url
+    eff_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' --connect-timeout 10 "$(build_download_url "https://github.com/SagerNet/sing-box/releases/latest")" 2>/dev/null || true)"
+    case "$eff_url" in
+      */releases/tag/*)
+        tag="${eff_url##*/releases/tag/}"
+        tag="${tag%%\?*}"
+        tag="${tag%/}"
+        ;;
+    esac
+  fi
+  [ -n "$tag" ] || die "$(msg "无法获取 sing-box 最新版本号" "Failed to query latest sing-box release")"
+
+  local ver_num="${tag#v}"
+  local tarball="sing-box-${ver_num}-${sb_os}-${sb_arch}.tar.gz"
+  local dl_url
+  dl_url="$(build_download_url "https://github.com/SagerNet/sing-box/releases/download/${tag}/${tarball}")"
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/et-singbox.XXXXXX")"
+  if ! http_get_file "$dl_url" "${tmp_dir}/${tarball}"; then
+    rm -rf "$tmp_dir"
+    die "$(msg "下载 sing-box 失败" "Failed to download sing-box"): ${dl_url}"
+  fi
+
+  tar -xzf "${tmp_dir}/${tarball}" -C "$tmp_dir"
+  local found_sb
+  found_sb="$(find "$tmp_dir" -type f -name 'sing-box' | head -n 1 || true)"
+  if [ -z "$found_sb" ]; then
+    rm -rf "$tmp_dir"
+    die "Archive missing sing-box binary"
+  fi
+
+  mkdir -p "${INSTALL_DIR}/bin"
+  install -m 0755 "$found_sb" "${INSTALL_DIR}/bin/sing-box"
+  rm -rf "$tmp_dir"
+  ok "sing-box ${tag} -> ${INSTALL_DIR}/bin/sing-box"
+}
+
+resolve_or_install_socks5_engine() {
+  local found=""
+  if found="$(find_existing_proxy_engine)"; then
+    printf '%s' "$found"
     return 0
   fi
+  install_singbox_binary >&2
+  found="$(find_existing_proxy_engine)" || die "Failed to locate installed sing-box"
+  printf '%s' "$found"
+}
 
-  info "$(msg "正在安装轻量级双栈代理组件 microsocks..." "Installing lightweight dual-stack SOCKS5 server (microsocks)...")"
-  if [ "$OS_TYPE" = "macos" ]; then
-    die "$(msg "未找到 microsocks，请先在普通用户下执行: brew install microsocks" "microsocks not found; please run 'brew install microsocks' first")"
+get_socks5_engine_pair() {
+  local found=""
+  if found="$(find_existing_proxy_engine)"; then
+    printf '%s' "$found"
+    return 0
   fi
+  printf 'sing-box|%s/bin/sing-box' "$INSTALL_DIR"
+}
 
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq microsocks
-  elif command -v apk >/dev/null 2>&1; then
-    apk add --no-cache microsocks
-  elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y -q microsocks || {
-      dnf install -y -q epel-release
-      dnf install -y -q microsocks
+write_socks5_engine_config() {
+  local engine_type="$1"
+  mkdir -p "$CONF_DIR"
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+
+  if [ "$engine_type" = "xray" ]; then
+    cat > "$SOCKS5_JSON_FILE" <<EOF
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "listen": "${SOCKS5_BIND_IP}",
+      "port": ${SOCKS5_PORT},
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
     }
-  elif command -v yum >/dev/null 2>&1; then
-    yum install -y -q microsocks || {
-      yum install -y -q epel-release
-      yum install -y -q microsocks
+  ],
+  "outbounds": [
+    {
+      "protocol": "freedom",
+      "settings": {
+        "domainStrategy": "AsIs"
+      }
     }
-  elif command -v pacman >/dev/null 2>&1; then
-    pacman -Sy --noconfirm microsocks
+  ]
+}
+EOF
   else
-    die "$(msg "无法自动安装 microsocks，请手动安装后重试" "Cannot auto-install microsocks; please install it manually")"
+    cat > "$SOCKS5_JSON_FILE" <<EOF
+{
+  "log": {
+    "level": "warn"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "et-socks-in",
+      "listen": "${SOCKS5_BIND_IP}",
+      "listen_port": ${SOCKS5_PORT}
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ]
+}
+EOF
   fi
 
-  bin_path="$(find_microsocks_bin)"
-  [ -x "$bin_path" ] || die "$(msg "microsocks 安装失败" "Failed to install microsocks")"
+  umask "$old_umask"
+  chmod 0600 "$SOCKS5_JSON_FILE"
 }
 
 detect_mesh_vip() {
@@ -2411,27 +2540,6 @@ detect_mesh_vip() {
   printf '%s' "$detected"
 }
 
-apply_gai_preference() {
-  local prefer_v6="$1"
-  [ "$OS_TYPE" = "linux" ] || return 0
-  local gai_file="${ET_ROOT_PREFIX}/etc/gai.conf"
-
-  if [ "$prefer_v6" = "true" ]; then
-    if [ -f "$gai_file" ] && grep -Eq '^[[:space:]]*precedence[[:space:]]+::ffff:0:0/96' "$gai_file"; then
-      sed -i.et-bak 's/^[[:space:]]*precedence[[:space:]]*::ffff:0:0\/96/#precedence ::ffff:0:0\/96/' "$gai_file"
-      rm -f "${gai_file}.et-bak"
-      ok "$(msg "已将系统出站策略恢复为 IPv6 优先 (/etc/gai.conf)" "Restored system outbound priority to IPv6-first (/etc/gai.conf)")"
-    fi
-  elif [ "$prefer_v6" = "false" ]; then
-    mkdir -p "$(dirname "$gai_file")"
-    touch "$gai_file"
-    if ! grep -Eq '^[[:space:]]*precedence[[:space:]]+::ffff:0:0/96[[:space:]]+100' "$gai_file"; then
-      printf '\nprecedence ::ffff:0:0/96  100\n' >> "$gai_file"
-    fi
-    ok "$(msg "已将系统出站策略设置为 IPv4 优先 (/etc/gai.conf)" "Configured system outbound priority to IPv4-first (/etc/gai.conf)")"
-  fi
-}
-
 enable_nonlocal_bind_sysctl() {
   [ "$OS_TYPE" = "linux" ] || return 0
   local sysctl_dir="${ET_ROOT_PREFIX}/etc/sysctl.d"
@@ -2442,19 +2550,32 @@ enable_nonlocal_bind_sysctl() {
   fi
 }
 
+build_socks5_exec_args() {
+  local engine_type="$1"
+  if [ "$engine_type" = "xray" ]; then
+    printf -- 'run -config %s' "$SOCKS5_JSON_FILE"
+  else
+    printf -- 'run -c %s' "$SOCKS5_JSON_FILE"
+  fi
+}
+
 render_socks5_systemd_unit() {
   load_socks5_state
-  local ms_bin
-  ms_bin="$(find_microsocks_bin)"
+  local pair engine_type engine_bin exec_args
+  pair="$(get_socks5_engine_pair)"
+  engine_type="${pair%%|*}"
+  engine_bin="${pair#*|}"
+  exec_args="$(build_socks5_exec_args "$engine_type")"
+
   cat <<EOF
 [Unit]
-Description=EasyTier Mesh-Only Dual-Stack SOCKS5 Proxy (${SOCKS5_BIND_IP}:${SOCKS5_PORT})
+Description=EasyTier Mesh-Only High-Speed Dual-Stack Proxy (${engine_type} on ${SOCKS5_BIND_IP}:${SOCKS5_PORT})
 After=network-online.target easytier.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${ms_bin} -i ${SOCKS5_BIND_IP} -p ${SOCKS5_PORT}
+ExecStart=${engine_bin} ${exec_args}
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
@@ -2466,16 +2587,20 @@ EOF
 
 render_socks5_openrc_script() {
   load_socks5_state
-  local ms_bin
-  ms_bin="$(find_microsocks_bin)"
+  local pair engine_type engine_bin exec_args
+  pair="$(get_socks5_engine_pair)"
+  engine_type="${pair%%|*}"
+  engine_bin="${pair#*|}"
+  exec_args="$(build_socks5_exec_args "$engine_type")"
+
   cat <<EOF
 #!/sbin/openrc-run
 
 name="et-socks5"
-description="EasyTier Mesh-Only Dual-Stack SOCKS5 Proxy"
+description="EasyTier Mesh-Only High-Speed Dual-Stack Proxy (${engine_type})"
 supervisor="supervise-daemon"
-command="${ms_bin}"
-command_args="-i ${SOCKS5_BIND_IP} -p ${SOCKS5_PORT}"
+command="${engine_bin}"
+command_args="${exec_args}"
 respawn_delay=3
 respawn_max=0
 output_log="${LOG_DIR}/et-socks5.out.log"
@@ -2494,10 +2619,17 @@ EOF
 
 render_socks5_launchd_plist() {
   load_socks5_state
-  local ms_bin esc_bin esc_ip esc_log
-  ms_bin="$(find_microsocks_bin)"
-  esc_bin="$(xml_escape "$ms_bin")"
-  esc_ip="$(xml_escape "$SOCKS5_BIND_IP")"
+  local pair engine_type engine_bin esc_bin esc_cfg esc_log cfg_flag
+  pair="$(get_socks5_engine_pair)"
+  engine_type="${pair%%|*}"
+  engine_bin="${pair#*|}"
+  if [ "$engine_type" = "xray" ]; then
+    cfg_flag="-config"
+  else
+    cfg_flag="-c"
+  fi
+  esc_bin="$(xml_escape "$engine_bin")"
+  esc_cfg="$(xml_escape "$SOCKS5_JSON_FILE")"
   esc_log="$(xml_escape "$LOG_DIR")"
 
   cat <<EOF
@@ -2510,10 +2642,9 @@ render_socks5_launchd_plist() {
   <key>ProgramArguments</key>
   <array>
     <string>${esc_bin}</string>
-    <string>-i</string>
-    <string>${esc_ip}</string>
-    <string>-p</string>
-    <string>${SOCKS5_PORT}</string>
+    <string>run</string>
+    <string>${cfg_flag}</string>
+    <string>${esc_cfg}</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -2589,9 +2720,16 @@ check_builtin_socks5_conflict() {
 socks5_service_start() {
   load_socks5_state
   [ -n "$SOCKS5_BIND_IP" ] || die "$(msg "尚未配置 SOCKS5 绑定虚拟 IP，请先运行 'et socks5'" "SOCKS5 bind IP not configured; run 'et socks5' first")"
-  ensure_microsocks_installed
+
+  local pair engine_type engine_bin
+  pair="$(resolve_or_install_socks5_engine)"
+  engine_type="${pair%%|*}"
+  engine_bin="${pair#*|}"
+  SOCKS5_ENGINE="$engine_type"
+  save_socks5_state
+
   check_builtin_socks5_conflict "$SOCKS5_PORT"
-  apply_gai_preference "$SOCKS5_PREFER_IPV6"
+  write_socks5_engine_config "$engine_type"
   install_socks5_service_definition
 
   local init_sys
@@ -2616,7 +2754,7 @@ socks5_service_start() {
       die "$(msg "当前系统不支持服务管理" "Service management unsupported")"
       ;;
   esac
-  ok "$(msg "内网专属双栈 SOCKS5 已启动并开机自启" "Mesh-only dual-stack SOCKS5 started & enabled on boot"): socks5h://${SOCKS5_BIND_IP}:${SOCKS5_PORT}"
+  ok "$(msg "高速双栈代理已启动" "High-speed dual-stack proxy started") [${engine_type}: ${engine_bin}] -> socks5://${SOCKS5_BIND_IP}:${SOCKS5_PORT}"
 }
 
 socks5_service_stop() {
@@ -2656,7 +2794,7 @@ socks5_service_disable() {
       rm -f "$LAUNCHD_SOCKS5_PLIST"
       ;;
   esac
-  rm -f "$SOCKS5_ENV_FILE" "${ET_ROOT_PREFIX}/etc/sysctl.d/99-et-socks5.conf"
+  rm -f "$SOCKS5_ENV_FILE" "$SOCKS5_JSON_FILE" "${ET_ROOT_PREFIX}/etc/sysctl.d/99-et-socks5.conf"
   ok "$(msg "已彻底关闭并移除内网 SOCKS5 服务" "Removed mesh-only SOCKS5 service")"
 }
 
@@ -2664,9 +2802,9 @@ socks5_service_status() {
   load_socks5_state
   local init_sys
   init_sys="$(detect_init_system)"
-  printf '%s=== %s (%s) ===%s\n' "$C_BOLD" "$(msg "内网专属双栈 SOCKS5 状态" "Mesh-Only Dual-Stack SOCKS5 Status")" "$init_sys" "$C_RESET"
+  printf '%s=== %s (%s) ===%s\n' "$C_BOLD" "$(msg "内网专属高速双栈代理状态" "Mesh-Only High-Speed Dual-Stack Proxy Status")" "$init_sys" "$C_RESET"
   printf '  %-18s : %s:%s\n' "$(msg "内网监听地址" "Mesh Bind Addr")" "${SOCKS5_BIND_IP:-$(msg "未配置" "unconfigured")}" "$SOCKS5_PORT"
-  printf '  %-18s : %s\n\n' "$(msg "优先 IPv6 出站" "Prefer IPv6 Exit")" "$SOCKS5_PREFER_IPV6"
+  printf '  %-18s : %s (Happy Eyeballs Auto IPv4/IPv6)\n\n' "$(msg "转发内核引擎" "Proxy Engine")" "${SOCKS5_ENGINE:-auto}"
   case "$init_sys" in
     systemd)
       systemctl --no-pager -l status et-socks5 || true
@@ -2688,7 +2826,6 @@ setup_socks5_auto_or_cli() {
   load_socks5_state
   local req_ip=""
   local req_port="${SOCKS5_PORT:-7890}"
-  local prefer_v6="${SOCKS5_PREFER_IPV6:-true}"
   local no_start=0
 
   while [ "$#" -gt 0 ]; do
@@ -2704,14 +2841,6 @@ setup_socks5_auto_or_cli() {
         validate_port "$2" || die "Invalid port: $2"
         req_port="$2"
         shift 2
-        ;;
-      --prefer-ipv6)
-        prefer_v6="true"
-        shift
-        ;;
-      --prefer-ipv4)
-        prefer_v6="false"
-        shift
         ;;
       --no-start)
         no_start=1
@@ -2733,12 +2862,17 @@ setup_socks5_auto_or_cli() {
     die "$(msg "未能自动识别本机 EasyTier 虚拟 IP（请确认本机已加入网络并分配了虚拟 IP，或使用 --bind 192.168.240.x 手动指定）" "Could not auto-detect EasyTier virtual IPv4; ensure node has joined a network, or specify --bind 192.168.x.x")"
   fi
 
+  local pair engine_type
+  pair="$(get_socks5_engine_pair)"
+  engine_type="${pair%%|*}"
+
   SOCKS5_BIND_IP="$req_ip"
   SOCKS5_PORT="$req_port"
-  SOCKS5_PREFER_IPV6="$prefer_v6"
+  SOCKS5_ENGINE="$engine_type"
   save_socks5_state
+  write_socks5_engine_config "$engine_type"
 
-  ok "$(msg "已保存内网双栈 SOCKS5 配置" "Saved mesh-only dual-stack SOCKS5 config"): ${SOCKS5_BIND_IP}:${SOCKS5_PORT} (IPv6-first=${SOCKS5_PREFER_IPV6})"
+  ok "$(msg "已生成内网高速双栈代理配置" "Generated mesh-only high-speed dual-stack config"): ${SOCKS5_BIND_IP}:${SOCKS5_PORT} (${engine_type}, Happy Eyeballs Auto)"
 
   if [ "$no_start" -eq 0 ] && [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
     socks5_service_start
@@ -2751,8 +2885,8 @@ setup_socks5_interactive() {
   auto_vip="$(detect_mesh_vip)"
   local default_vip="${auto_vip:-${SOCKS5_BIND_IP:-}}"
 
-  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "配置内网专属双栈 SOCKS5 代理 (microsocks)" "Configure Mesh-Only Dual-Stack SOCKS5 Proxy (microsocks)")" "$C_RESET"
-  printf '%s\n\n' "$(msg "说明: 仅绑定在本机 EasyTier 虚拟内网 IP 上，公网彻底隐身不可扫，且完整支持 IPv4 + IPv6 双栈出站！" "Binds strictly to EasyTier virtual IP (invisible to public internet) with full IPv4 + IPv6 dual-stack exit!")"
+  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "配置内网专属高速双栈代理 (sing-box / xray)" "Configure Mesh-Only High-Speed Dual-Stack Proxy (sing-box / xray)")" "$C_RESET"
+  printf '%s\n\n' "$(msg "说明: 自动复用机器上的 sing-box/xray 高性能内核，仅绑内网虚拟 IP (公网扫不到)，自带 Happy Eyeballs 自动双栈竞速！" "Uses high-speed sing-box/xray engine bound strictly to mesh VIP with automatic Happy Eyeballs IPv4/IPv6 selection!")"
 
   local bind_ip=""
   while true; do
@@ -2769,7 +2903,7 @@ setup_socks5_interactive() {
   local port="$SOCKS5_PORT"
   while true; do
     local raw_p
-    raw_p="$(prompt_line "$(msg "2. SOCKS5 监听端口 (注意先在面板清空同名内置端口)" "2. SOCKS5 listen port (clear built-in panel SOCKS5 first if using 7890)")" "$SOCKS5_PORT")"
+    raw_p="$(prompt_line "$(msg "2. 代理监听端口 (SOCKS5 + HTTP 混合端口，请先清空面板同名内置端口)" "2. Listen port (Mixed SOCKS5 + HTTP; clear built-in panel SOCKS5 first)")" "$SOCKS5_PORT")"
     if validate_port "$raw_p"; then
       port="$raw_p"
       break
@@ -2777,19 +2911,7 @@ setup_socks5_interactive() {
     warn "$(msg "请输入 1-65535 有效端口" "Enter a valid port 1-65535")"
   done
 
-  local prefer_v6="true"
-  if ! prompt_yes_no "$(msg "3. 双栈网站是否优先使用本机 IPv6 地址出站上网？" "3. Prefer this server's IPv6 address when exiting to dual-stack websites?")" "y"; then
-    prefer_v6="false"
-  fi
-
-  SOCKS5_BIND_IP="$bind_ip"
-  SOCKS5_PORT="$port"
-  SOCKS5_PREFER_IPV6="$prefer_v6"
-  save_socks5_state
-
-  if [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
-    socks5_service_start
-  fi
+  setup_socks5_auto_or_cli --bind "$bind_ip" --port "$port"
 }
 
 manage_socks5_cli() {
@@ -2827,7 +2949,7 @@ manage_socks5_cli() {
       socks5_service_status
       ;;
     *)
-      die "Usage: et socks5 [on|off|status|start|stop|restart|--port <PORT>|--bind <VIP>|--prefer-ipv6|--prefer-ipv4]"
+      die "Usage: et socks5 [on|off|status|start|stop|restart|--port <PORT>|--bind <VIP>]"
       ;;
   esac
 }
@@ -3162,19 +3284,19 @@ socks5_submenu() {
     load_socks5_state
     local s5_badge
     if is_socks5_service_running; then
-      s5_badge="${C_GREEN}$(msg "运行中" "Running") (${SOCKS5_BIND_IP}:${SOCKS5_PORT} | IPv6-first=${SOCKS5_PREFER_IPV6})${C_RESET}"
+      s5_badge="${C_GREEN}$(msg "运行中" "Running") (${SOCKS5_BIND_IP}:${SOCKS5_PORT} | ${SOCKS5_ENGINE:-sing-box} Auto Dual-Stack)${C_RESET}"
     else
       s5_badge="${C_DIM}$(msg "未启用" "Inactive")${C_RESET}"
     fi
 
-    printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "内网专属双栈 SOCKS5 代理管理 (microsocks)" "Mesh-Only Dual-Stack SOCKS5 Proxy (microsocks)")" "$C_RESET"
+    printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "内网专属高速双栈代理管理 (sing-box / xray)" "Mesh-Only High-Speed Dual-Stack Proxy (sing-box / xray)")" "$C_RESET"
     printf '  %s: %s\n' "$(msg "当前状态" "Status")" "$s5_badge"
     printf '%s------------------------------------------------------------%s\n' "$C_CYAN" "$C_RESET"
-    printf '  1) %s\n' "$(msg "一键自动识别本机虚拟 IP 并启用 7890 双栈代理 (推荐)" "One-click auto-detect virtual IP & enable port 7890 (Recommended)")"
-    printf '  2) %s\n' "$(msg "向导自定义绑定虚拟 IP / 端口 / IPv6 出站优先级" "Interactive custom IP / port / IPv6 priority setup")"
-    printf '  3) %s\n' "$(msg "重启代理服务 (restart)" "Restart SOCKS5 service")"
-    printf '  4) %s\n' "$(msg "查看代理服务状态 (status)" "Check SOCKS5 service status")"
-    printf '  5) %s\n' "$(msg "关闭并移除代理服务 (off)" "Stop & remove SOCKS5 service")"
+    printf '  1) %s\n' "$(msg "一键自动识别本机虚拟 IP 并启用 7890 高速双栈代理 (推荐)" "One-click auto-detect virtual IP & enable port 7890 (Recommended)")"
+    printf '  2) %s\n' "$(msg "自定义绑定虚拟 IP 与监听端口" "Custom virtual IP & port setup")"
+    printf '  3) %s\n' "$(msg "重启代理服务 (restart)" "Restart proxy service")"
+    printf '  4) %s\n' "$(msg "查看代理服务状态 (status)" "Check proxy service status")"
+    printf '  5) %s\n' "$(msg "关闭并移除代理服务 (off)" "Stop & remove proxy service")"
     printf '  0) %s\n' "$(msg "返回主菜单" "Back to main menu")"
     local s_choice
     s_choice="$(prompt_line "$(msg "请选择操作" "Select action")" "0")"
