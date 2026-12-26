@@ -1,5 +1,5 @@
 # ==============================================================================
-# EasyTier Manager for Windows (et) v2.2.0
+# EasyTier Manager for Windows (et) v2.2.1
 # Clean-room Windows installer, multi-tunnel configurator, and ET-Web client/hub
 # Pure 7-bit ASCII source with runtime Unicode decoding (PS 5.1 GBK/ANSI safe)
 # Compatible with Windows PowerShell 5.1+ and PowerShell 7+
@@ -15,7 +15,7 @@ try {
 } catch {
 }
 
-$Script:ManagerVersion = '2.2.0'
+$Script:ManagerVersion = '2.2.1'
 $Script:RepoOwner      = 'jimzeng99-cyber'
 $Script:RepoName       = 'easytier-installer'
 $Script:RepoBranch     = 'main'

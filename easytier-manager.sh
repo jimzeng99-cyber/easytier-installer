@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# EasyTier Manager (et) v2.2.0
+# EasyTier Manager (et) v2.2.1
 # Clean-room cross-platform installer, multi-tunnel configurator, and ET-Web
 # fleet manager for EasyTier (Bilingual: Auto-detected Chinese / English)
 # Platforms: Linux (systemd, Alpine OpenRC) and macOS (launchd)
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="2.2.0"
+MANAGER_VERSION="2.2.1"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -3144,15 +3144,24 @@ configure_proxy() {
 self_update_manager() {
   ensure_dependencies
   load_state
-  local url
-  url="$(build_download_url "$MANAGER_RAW_URL")"
-  local tmp_script
+  local ts url api_url tmp_script
+  ts="$(date +%s 2>/dev/null || echo 1)"
+  url="$(build_download_url "${MANAGER_RAW_URL}?t=${ts}")"
+  api_url="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/easytier-manager.sh?ref=${REPO_BRANCH}"
   tmp_script="$(mktemp "${TMPDIR:-/tmp}/et-manager.XXXXXX")"
 
   info "$(msg "正在拉取最新管理脚本" "Fetching latest manager script"): ${url}"
   if ! http_get_file "$url" "$tmp_script"; then
-    rm -f "$tmp_script"
-    die "$(msg "下载最新管理脚本失败" "Failed to download latest manager script")"
+    if [ -z "$GH_PROXY" ]; then
+      info "$(msg "尝试通过 GitHub API 备用通道拉取..." "Trying GitHub API raw fallback...")"
+      if ! curl -fsSL --connect-timeout 15 --retry 2 -H "Accept: application/vnd.github.raw" "$api_url" -o "$tmp_script"; then
+        rm -f "$tmp_script"
+        die "$(msg "下载最新管理脚本失败" "Failed to download latest manager script")"
+      fi
+    else
+      rm -f "$tmp_script"
+      die "$(msg "下载最新管理脚本失败" "Failed to download latest manager script")"
+    fi
   fi
 
   if [ ! -s "$tmp_script" ] || ! bash -n "$tmp_script" 2>/dev/null; then
@@ -3166,7 +3175,9 @@ self_update_manager() {
   ln -sfn "$MANAGER_INSTALL_PATH" "${BIN_DIR}/ET"
   rm -f "$tmp_script"
 
-  ok "$(msg "et 管理脚本已更新至最新版本" "et manager updated to the latest version")"
+  local new_ver
+  new_ver="$(sed -n 's/^MANAGER_VERSION="\([^"]*\)".*/\1/p' "$MANAGER_INSTALL_PATH" | head -n 1 || true)"
+  ok "$(msg "et 管理脚本已更新至最新版本" "et manager updated to the latest version") (v${new_ver:-latest})"
 }
 
 uninstall_all() {
@@ -3372,7 +3383,7 @@ interactive_menu() {
     printf '  2) %s\n' "$(msg "向导配置组网 [本地多隧道模式: TCP/UDP/WS/WSS/WG 双栈]" "Setup Network Wizard [Local Multi-Tunnel TOML]")"
     printf '  3) %s\n' "$(msg "接入 ET-Web 面板 [受管客户端模式: 多机集中管理]" "Join ET-Web Console [Managed Client Mode]")"
     printf '  4) %s\n' "$(msg "自建 ET-Web 私有总控面板管理 [主力公网 VPS 专用]" "Self-Hosted ET-Web Server Management [Hub VPS]")"
-    printf '  5) %s\n' "$(msg "内网专属双栈 SOCKS5 代理管理 [防公网扫端口 + 原生 IPv6 出站]" "Mesh-Only Dual-Stack SOCKS5 Proxy [Safe VIP + IPv6 Exit]")"
+    printf '  5) %s\n' "$(msg "内网高速混合代理 (et socks5) [sing-box / xray 仅绑虚拟 IP 双栈]" "High-Speed Mesh Proxy (et socks5) [sing-box / xray VIP Dual-Stack]")"
     printf '  6) %s\n' "$(msg "节点服务控制 (启动 / 停止 / 重启 / 自启 / 日志)" "Node Service Control (Start / Stop / Restart / Logs)")"
     printf '  7) %s\n' "$(msg "查看实时组网状态 (本机信息 / 对端隧道 / 路由表)" "Inspect Live Mesh Status (Node / Peers / Routes)")"
     printf '  8) %s\n' "$(msg "查看或手动编辑本地 config.toml" "View or Edit Local config.toml")"

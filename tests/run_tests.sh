@@ -82,13 +82,13 @@ ET_CMD="${ROOT_A}/usr/local/bin/et"
 
 VER_EN="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="en_US.UTF-8" LANG="en_US.UTF-8" "$ET_CMD" version)"
 case "$VER_EN" in
-  *"easytier-manager  : v2.2.0 (lang=en)"*) ;;
+  *"easytier-manager  : v2.2.1 (lang=en)"*) ;;
   *) fail "Unexpected English auto-detect output: ${VER_EN}" ;;
 esac
 
 VER_ZH="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="zh_CN.UTF-8" LANG="zh_CN.UTF-8" "$ET_CMD" version)"
 case "$VER_ZH" in
-  *"easytier-manager  : v2.2.0 (lang=zh)"*) ;;
+  *"easytier-manager  : v2.2.1 (lang=zh)"*) ;;
   *) fail "Unexpected Chinese auto-detect output: ${VER_ZH}" ;;
 esac
 
