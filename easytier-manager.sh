@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="2.0.1"
+MANAGER_VERSION="2.0.2"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -1279,6 +1279,17 @@ cleanup_conflicting_legacy_daemons() {
       ok "$(msg "已移除旧版守护配置" "Removed legacy daemon plist"): ${legacy_plist}"
     fi
   done
+
+  local dropin_dir="${ET_ROOT_PREFIX}/etc/systemd/system/easytier.service.d"
+  if [ -d "$dropin_dir" ]; then
+    info "$(msg "检测到旧版 systemd 覆盖目录，正在自动清理" "Removing conflicting legacy systemd drop-in directory"): ${dropin_dir}"
+    rm -rf "$dropin_dir"
+    if [ "$(detect_init_system)" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload 2>/dev/null || true
+      systemctl reset-failed easytier.service 2>/dev/null || true
+    fi
+    ok "$(msg "已清理旧版 systemd 覆盖目录" "Removed legacy systemd drop-in directory"): ${dropin_dir}"
+  fi
 }
 
 service_start() {
@@ -2300,7 +2311,8 @@ migrate_legacy_installation() {
   fi
 
   if [ -f "${ET_ROOT_PREFIX}/Library/LaunchDaemons/com.easytier.core.plist" ] \
-    || [ -f "${ET_ROOT_PREFIX}/Library/LaunchDaemons/com.easytier.service.plist" ]
+    || [ -f "${ET_ROOT_PREFIX}/Library/LaunchDaemons/com.easytier.service.plist" ] \
+    || [ -d "${ET_ROOT_PREFIX}/etc/systemd/system/easytier.service.d" ]
   then
     found_legacy=1
     cleanup_conflicting_legacy_daemons

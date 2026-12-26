@@ -15,7 +15,7 @@ try {
 } catch {
 }
 
-$Script:ManagerVersion = '2.0.1'
+$Script:ManagerVersion = '2.0.2'
 $Script:RepoOwner      = 'jimzeng99-cyber'
 $Script:RepoName       = 'easytier-installer'
 $Script:RepoBranch     = 'main'
