@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# EasyTier Manager (et) v2.2.1
+# EasyTier Manager (et) v2.2.2
 # Clean-room cross-platform installer, multi-tunnel configurator, and ET-Web
 # fleet manager for EasyTier (Bilingual: Auto-detected Chinese / English)
 # Platforms: Linux (systemd, Alpine OpenRC) and macOS (launchd)
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="2.2.1"
+MANAGER_VERSION="2.2.2"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -109,6 +109,7 @@ WEB_PUBLIC_HOST=""
 WEB_DISABLE_REG="false"
 
 SOCKS5_BIND_IP=""
+SOCKS5_TS_IP=""
 SOCKS5_PORT="7890"
 SOCKS5_ENGINE=""
 
@@ -264,6 +265,7 @@ load_socks5_state() {
           val="${val%\"}"
           case "$key" in
             SOCKS5_BIND_IP) SOCKS5_BIND_IP="$val" ;;
+            SOCKS5_TS_IP)   SOCKS5_TS_IP="$val" ;;
             SOCKS5_PORT)    SOCKS5_PORT="$val" ;;
             SOCKS5_ENGINE)  SOCKS5_ENGINE="$val" ;;
           esac
@@ -279,8 +281,9 @@ save_socks5_state() {
   old_umask="$(umask)"
   umask 077
   cat > "$SOCKS5_ENV_FILE" <<EOF
-# EasyTier Mesh-Only Dual-Stack SOCKS5 settings
+# EasyTier + Tailscale Mesh-Only Dual-Stack Proxy settings
 SOCKS5_BIND_IP="${SOCKS5_BIND_IP}"
+SOCKS5_TS_IP="${SOCKS5_TS_IP}"
 SOCKS5_PORT="${SOCKS5_PORT}"
 SOCKS5_ENGINE="${SOCKS5_ENGINE}"
 EOF
@@ -2458,7 +2461,8 @@ write_socks5_engine_config() {
   umask 077
 
   if [ "$engine_type" = "xray" ]; then
-    cat > "$SOCKS5_JSON_FILE" <<EOF
+    {
+      cat <<EOF
 {
   "log": {
     "loglevel": "warning"
@@ -2472,6 +2476,21 @@ write_socks5_engine_config() {
         "auth": "noauth",
         "udp": true
       }
+EOF
+      if [ -n "$SOCKS5_TS_IP" ] && [ "$SOCKS5_TS_IP" != "$SOCKS5_BIND_IP" ]; then
+        cat <<EOF
+    },
+    {
+      "listen": "${SOCKS5_TS_IP}",
+      "port": ${SOCKS5_PORT},
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+EOF
+      fi
+      cat <<EOF
     }
   ],
   "outbounds": [
@@ -2484,8 +2503,10 @@ write_socks5_engine_config() {
   ]
 }
 EOF
+    } > "$SOCKS5_JSON_FILE"
   else
-    cat > "$SOCKS5_JSON_FILE" <<EOF
+    {
+      cat <<EOF
 {
   "log": {
     "level": "warn"
@@ -2496,6 +2517,18 @@ EOF
       "tag": "et-socks-in",
       "listen": "${SOCKS5_BIND_IP}",
       "listen_port": ${SOCKS5_PORT}
+EOF
+      if [ -n "$SOCKS5_TS_IP" ] && [ "$SOCKS5_TS_IP" != "$SOCKS5_BIND_IP" ]; then
+        cat <<EOF
+    },
+    {
+      "type": "mixed",
+      "tag": "ts-socks-in",
+      "listen": "${SOCKS5_TS_IP}",
+      "listen_port": ${SOCKS5_PORT}
+EOF
+      fi
+      cat <<EOF
     }
   ],
   "outbounds": [
@@ -2506,10 +2539,32 @@ EOF
   ]
 }
 EOF
+    } > "$SOCKS5_JSON_FILE"
   fi
 
   umask "$old_umask"
   chmod 0600 "$SOCKS5_JSON_FILE"
+}
+
+detect_tailscale_ip() {
+  if [ -n "${ET_TAILSCALE_IP_OVERRIDE:-}" ]; then
+    if [ "${ET_TAILSCALE_IP_OVERRIDE}" = "none" ]; then
+      return 0
+    fi
+    printf '%s' "$ET_TAILSCALE_IP_OVERRIDE"
+    return 0
+  fi
+
+  local ts_ip=""
+  if command -v tailscale >/dev/null 2>&1; then
+    ts_ip="$(tailscale ip -4 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  fi
+  if [ -z "$ts_ip" ] && command -v ip >/dev/null 2>&1; then
+    ts_ip="$(ip -4 -o addr show dev tailscale0 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}' || true)"
+  fi
+  if [ -n "$ts_ip" ] && validate_ipv4_cidr "${ts_ip}/32" >/dev/null 2>&1; then
+    printf '%s' "$ts_ip"
+  fi
 }
 
 detect_mesh_vip() {
@@ -2754,7 +2809,11 @@ socks5_service_start() {
       die "$(msg "当前系统不支持服务管理" "Service management unsupported")"
       ;;
   esac
-  ok "$(msg "高速双栈代理已启动" "High-speed dual-stack proxy started") [${engine_type}: ${engine_bin}] -> socks5://${SOCKS5_BIND_IP}:${SOCKS5_PORT}"
+  if [ -n "$SOCKS5_TS_IP" ]; then
+    ok "$(msg "高速双栈代理已启动 (EasyTier + Tailscale 双内网绑定)" "High-speed dual-stack proxy started (EasyTier + Tailscale)") [${engine_type}] -> ${SOCKS5_BIND_IP}:${SOCKS5_PORT} & ${SOCKS5_TS_IP}:${SOCKS5_PORT}"
+  else
+    ok "$(msg "高速双栈代理已启动" "High-speed dual-stack proxy started") [${engine_type}: ${engine_bin}] -> socks5://${SOCKS5_BIND_IP}:${SOCKS5_PORT}"
+  fi
 }
 
 socks5_service_stop() {
@@ -2803,7 +2862,10 @@ socks5_service_status() {
   local init_sys
   init_sys="$(detect_init_system)"
   printf '%s=== %s (%s) ===%s\n' "$C_BOLD" "$(msg "内网专属高速双栈代理状态" "Mesh-Only High-Speed Dual-Stack Proxy Status")" "$init_sys" "$C_RESET"
-  printf '  %-18s : %s:%s\n' "$(msg "内网监听地址" "Mesh Bind Addr")" "${SOCKS5_BIND_IP:-$(msg "未配置" "unconfigured")}" "$SOCKS5_PORT"
+  printf '  %-18s : %s:%s\n' "$(msg "EasyTier 监听地址" "EasyTier Bind")" "${SOCKS5_BIND_IP:-$(msg "未配置" "unconfigured")}" "$SOCKS5_PORT"
+  if [ -n "$SOCKS5_TS_IP" ]; then
+    printf '  %-18s : %s:%s\n' "$(msg "Tailscale 监听地址" "Tailscale Bind")" "$SOCKS5_TS_IP" "$SOCKS5_PORT"
+  fi
   printf '  %-18s : %s (Happy Eyeballs Auto IPv4/IPv6)\n\n' "$(msg "转发内核引擎" "Proxy Engine")" "${SOCKS5_ENGINE:-auto}"
   case "$init_sys" in
     systemd)
@@ -2862,17 +2924,23 @@ setup_socks5_auto_or_cli() {
     die "$(msg "未能自动识别本机 EasyTier 虚拟 IP（请确认本机已加入网络并分配了虚拟 IP，或使用 --bind 192.168.240.x 手动指定）" "Could not auto-detect EasyTier virtual IPv4; ensure node has joined a network, or specify --bind 192.168.x.x")"
   fi
 
-  local pair engine_type
+  local pair engine_type ts_ip
   pair="$(get_socks5_engine_pair)"
   engine_type="${pair%%|*}"
+  ts_ip="$(detect_tailscale_ip)"
 
   SOCKS5_BIND_IP="$req_ip"
+  SOCKS5_TS_IP="$ts_ip"
   SOCKS5_PORT="$req_port"
   SOCKS5_ENGINE="$engine_type"
   save_socks5_state
   write_socks5_engine_config "$engine_type"
 
-  ok "$(msg "已生成内网高速双栈代理配置" "Generated mesh-only high-speed dual-stack config"): ${SOCKS5_BIND_IP}:${SOCKS5_PORT} (${engine_type}, Happy Eyeballs Auto)"
+  if [ -n "$SOCKS5_TS_IP" ]; then
+    ok "$(msg "已生成 EasyTier + Tailscale 双内网代理配置" "Generated EasyTier + Tailscale dual-mesh config"): ${SOCKS5_BIND_IP}:${SOCKS5_PORT} + ${SOCKS5_TS_IP}:${SOCKS5_PORT} (${engine_type})"
+  else
+    ok "$(msg "已生成内网高速双栈代理配置" "Generated mesh-only high-speed dual-stack config"): ${SOCKS5_BIND_IP}:${SOCKS5_PORT} (${engine_type}, Happy Eyeballs Auto)"
+  fi
 
   if [ "$no_start" -eq 0 ] && [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
     socks5_service_start

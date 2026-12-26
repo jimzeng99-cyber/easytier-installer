@@ -82,13 +82,13 @@ ET_CMD="${ROOT_A}/usr/local/bin/et"
 
 VER_EN="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="en_US.UTF-8" LANG="en_US.UTF-8" "$ET_CMD" version)"
 case "$VER_EN" in
-  *"easytier-manager  : v2.2.1 (lang=en)"*) ;;
+  *"easytier-manager  : v2.2.2 (lang=en)"*) ;;
   *) fail "Unexpected English auto-detect output: ${VER_EN}" ;;
 esac
 
 VER_ZH="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="zh_CN.UTF-8" LANG="zh_CN.UTF-8" "$ET_CMD" version)"
 case "$VER_ZH" in
-  *"easytier-manager  : v2.2.1 (lang=zh)"*) ;;
+  *"easytier-manager  : v2.2.2 (lang=zh)"*) ;;
   *) fail "Unexpected Chinese auto-detect output: ${VER_ZH}" ;;
 esac
 
@@ -297,7 +297,7 @@ MOCK_SB="${SANDBOX}/mock-sing-box"
 printf '#!/bin/sh\nexit 0\n' > "$MOCK_SB"
 chmod +x "$MOCK_SB"
 
-ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" "$ET_CMD" socks5 \
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" ET_TAILSCALE_IP_OVERRIDE="100.92.141.11" "$ET_CMD" socks5 \
   --bind "192.168.240.200" \
   --port "7890" \
   --no-start >/dev/null
@@ -308,9 +308,13 @@ S5_OPENRC="${SANDBOX}/et-socks5.openrc"
 S5_PLIST="${SANDBOX}/io.easytier.socks5.plist"
 
 [ -f "$S5_JSON" ] || fail "socks5.json was not generated"
-assert_contains "$S5_JSON" '"listen": "192.168.240.200"' "socks5.json VIP listen"
+assert_contains "$S5_JSON" '"listen": "192.168.240.200"' "socks5.json EasyTier VIP listen"
+assert_contains "$S5_JSON" '"listen": "100.92.141.11"' "socks5.json Tailscale VIP listen"
 assert_contains "$S5_JSON" '"listen_port": 7890' "socks5.json port"
 assert_contains "$S5_JSON" '"type": "mixed"' "socks5.json mixed inbound"
+if command -v python3 >/dev/null 2>&1; then
+  python3 -m json.tool "$S5_JSON" >/dev/null || fail "socks5.json is not valid JSON"
+fi
 
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" "$ET_CMD" render-service socks5-systemd > "$S5_SYS"
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_SINGBOX_BIN="$MOCK_SB" "$ET_CMD" render-service socks5-openrc > "$S5_OPENRC"

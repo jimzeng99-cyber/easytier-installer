@@ -89,7 +89,7 @@ sudo et web setup \
 
 ### 3. Enable Safe Mesh-Only High-Speed Dual-Stack Proxy (一键开启内网高速双栈代理)
 
-EasyTier's built-in `--socks5` binds to `0.0.0.0` (exposing an unauthenticated port on public VPSes) and only forwards IPv4 targets. Use `et socks5` on any Linux exit VPS to automatically reuse local `sing-box` / `xray` (or auto-download official `sing-box`) bound **strictly to your private EasyTier virtual IPv4** (`192.168.x.x:7890`) — completely invisible to public scanners, featuring **automatic Happy Eyeballs IPv4/IPv6 selection** and Linux kernel zero-copy throughput:
+EasyTier's built-in `--socks5` binds to `0.0.0.0` (exposing an unauthenticated port on public VPSes) and only forwards IPv4 targets. Use `et socks5` on any Linux exit VPS to automatically reuse local `sing-box` / `xray` (or auto-download official `sing-box`) bound **strictly to your private EasyTier virtual IPv4** (`192.168.x.x:7890`) — and if **Tailscale** (`tailscale0` `100.x.x.x`) is present on the host, it automatically dual-binds both private mesh IPs while staying completely invisible to public scanners, featuring **automatic Happy Eyeballs IPv4/IPv6 selection** and Linux kernel zero-copy throughput:
 
 ```bash
 # Auto-detects this node's EasyTier virtual IPv4 & starts high-speed mixed (SOCKS5 + HTTP) proxy
