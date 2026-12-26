@@ -7,7 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  lint-and-test:
+  unix-lint-and-test:
+    name: Unix (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -21,5 +22,20 @@ jobs:
         if: runner.os == 'Linux'
         run: shellcheck easytier-manager.sh install.sh install-et-shortcut.sh tests/run_tests.sh
 
-      - name: Run automated test suite
+      - name: Run Unix automated test suite
         run: bash tests/run_tests.sh
+
+  windows-test:
+    name: Windows (PowerShell 5.1 & 7)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run test suite on Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\run_tests.ps1
+
+      - name: Run test suite on PowerShell 7 (pwsh)
+        shell: pwsh
+        run: ./tests/run_tests.ps1

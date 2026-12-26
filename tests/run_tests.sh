@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Automated Self-Verification Test Suite for easytier-installer (v1.2.0)
+# Automated Self-Verification Test Suite for easytier-installer (v2.0.0)
 # Compatible with Bash 3.2+ (macOS & Linux), runs unprivileged in temp sandbox
 # ==============================================================================
 
@@ -61,7 +61,7 @@ if grep -RInE "$FORBIDDEN_REGEX" "$PROJECT_ROOT" --exclude="run_tests.sh" >/dev/
 fi
 pass "Clean-room audit passed (zero external script or leaked path references)"
 
-# 3. Bootstrap install.sh in isolated root prefix
+# 3. Bootstrap install.sh + bilingual (zh/en) auto-detection & persistence
 ROOT_A="${SANDBOX}/root_a"
 ET_ROOT_PREFIX="$ROOT_A" bash "${PROJECT_ROOT}/install.sh" --no-menu --proxy "https://mirror.example.com/" >/dev/null
 
@@ -69,12 +69,34 @@ ET_ROOT_PREFIX="$ROOT_A" bash "${PROJECT_ROOT}/install.sh" --no-menu --proxy "ht
 [ -L "${ROOT_A}/usr/local/bin/et" ] || fail "et symlink missing"
 [ -L "${ROOT_A}/usr/local/bin/ET" ] || fail "ET symlink missing"
 
-VER_OUT="$(ET_ROOT_PREFIX="$ROOT_A" "${ROOT_A}/usr/local/bin/et" version)"
-case "$VER_OUT" in
-  *"easytier-manager  : v1.2.1"*) ;;
-  *) fail "Unexpected version output: ${VER_OUT}" ;;
+ET_CMD="${ROOT_A}/usr/local/bin/et"
+
+VER_EN="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="en_US.UTF-8" LANG="en_US.UTF-8" "$ET_CMD" version)"
+case "$VER_EN" in
+  *"easytier-manager  : v2.0.0 (lang=en)"*) ;;
+  *) fail "Unexpected English auto-detect output: ${VER_EN}" ;;
 esac
-pass "install.sh bootstrap creates working et / ET shortcuts (v1.2.1)"
+
+VER_ZH="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="zh_CN.UTF-8" LANG="zh_CN.UTF-8" "$ET_CMD" version)"
+case "$VER_ZH" in
+  *"easytier-manager  : v2.0.0 (lang=zh)"*) ;;
+  *) fail "Unexpected Chinese auto-detect output: ${VER_ZH}" ;;
+esac
+
+ET_ROOT_PREFIX="$ROOT_A" "$ET_CMD" lang en >/dev/null
+HELP_EN="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="zh_CN.UTF-8" "$ET_CMD" help)"
+case "$HELP_EN" in
+  *"Launch interactive management console"*) ;;
+  *) fail "Persisted English help text mismatch" ;;
+esac
+
+ET_ROOT_PREFIX="$ROOT_A" "$ET_CMD" lang zh >/dev/null
+HELP_ZH="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="en_US.UTF-8" "$ET_CMD" help)"
+case "$HELP_ZH" in
+  *"启动交互式全栈管理控制台"*) ;;
+  *) fail "Persisted Chinese help text mismatch" ;;
+esac
+pass "Bilingual (zh/en) auto-detection and persistent 'et lang' switching verified"
 
 # 4. Backward-compatible install-et-shortcut.sh
 ROOT_B="${SANDBOX}/root_b"
@@ -83,8 +105,6 @@ ET_ROOT_PREFIX="$ROOT_B" bash "${PROJECT_ROOT}/install-et-shortcut.sh" >/dev/nul
 pass "install-et-shortcut.sh backward-compatible entrypoint works"
 
 # 5. Asset name resolution across OS/arch combinations
-ET_CMD="${ROOT_A}/usr/local/bin/et"
-
 assert_eq \
   "easytier-linux-x86_64-v2.7.2.zip" \
   "$(ET_OS_OVERRIDE=linux ET_ARCH_OVERRIDE=x86_64 "$ET_CMD" resolve-asset v2.7.2)" \
@@ -218,7 +238,7 @@ pass "Relay-only mode, SOCKS5 proxy, and IPv6 peer configuration verified"
 
 # 9. ET-Web Managed Client Mode (et join-web) & service unit rendering
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux "$ET_CMD" join-web \
-  --server "udp://203.0.113.10:22020/jimadmin" \
+  --server "tcp://et4.example.com:22020/admin" \
   --hostname "mac-mini-01" \
   --no-start >/dev/null
 
@@ -227,7 +247,7 @@ MANAGED_PLIST="${SANDBOX}/managed.plist"
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux "$ET_CMD" render-service systemd > "$MANAGED_SYS"
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux "$ET_CMD" render-service launchd > "$MANAGED_PLIST"
 
-assert_contains "$MANAGED_SYS" "-w udp://203.0.113.10:22020/jimadmin" "join-web systemd -w arg"
+assert_contains "$MANAGED_SYS" "-w tcp://et4.example.com:22020/admin" "join-web systemd -w arg"
 assert_contains "$MANAGED_SYS" "--hostname mac-mini-01" "join-web hostname arg"
 assert_contains "$MANAGED_SYS" "--state-dir" "join-web state-dir arg"
 if command -v plutil >/dev/null 2>&1; then
@@ -239,8 +259,8 @@ pass "ET-Web managed client mode (join-web) service definitions verified"
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_NO_SERVICE_START=1 "$ET_CMD" web setup \
   --api-port "11211" \
   --config-port "22020" \
-  --protocol "udp" \
-  --public-host "203.0.113.10" \
+  --protocol "tcp" \
+  --public-host "et4.example.com" \
   --no-start >/dev/null
 
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_INIT_OVERRIDE=none "$ET_CMD" web lock >/dev/null
@@ -254,8 +274,8 @@ ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux "$ET_CMD" render-service web-openr
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux "$ET_CMD" render-service web-launchd > "$WEB_PLIST"
 
 assert_contains "$WEB_SYS" "easytier-web-embed" "web-systemd binary"
-assert_contains "$WEB_SYS" "-a 11211 -c 22020 -p udp" "web-systemd ports"
-assert_contains "$WEB_SYS" "--config-server-host 203.0.113.10" "web-systemd public host"
+assert_contains "$WEB_SYS" "-a 11211 -c 22020 -p tcp" "web-systemd ports"
+assert_contains "$WEB_SYS" "--config-server-host et4.example.com" "web-systemd public host"
 assert_contains "$WEB_SYS" "--disable-registration" "web-systemd registration lock"
 assert_contains "$WEB_OPENRC" 'supervisor="supervise-daemon"' "web-openrc supervisor"
 if command -v plutil >/dev/null 2>&1; then

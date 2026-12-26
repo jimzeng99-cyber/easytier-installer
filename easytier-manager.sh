@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# EasyTier Manager (et)
+# EasyTier Manager (et) v2.0.0
 # Clean-room cross-platform installer, multi-tunnel configurator, and ET-Web
-# fleet manager for EasyTier
+# fleet manager for EasyTier (Bilingual: Auto-detected Chinese / English)
 # Platforms: Linux (systemd, Alpine OpenRC) and macOS (launchd)
 # Repository: https://github.com/jimzeng99-cyber/easytier-installer
 # License: MIT
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="1.2.1"
+MANAGER_VERSION="2.0.0"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -85,6 +85,165 @@ else
 fi
 
 # ------------------------------------------------------------------------------
+# Persistent State & Bilingual Localization (zh / en)
+# ------------------------------------------------------------------------------
+
+GH_PROXY="${GH_PROXY:-}"
+NODE_MODE="toml"
+WEB_CONFIG_SERVER=""
+WEB_NODE_HOSTNAME=""
+SAVED_UI_LANG=""
+UI_LANG="en"
+
+WEB_API_PORT="11211"
+WEB_CFG_PORT="22020"
+WEB_CFG_PROTO="udp"
+WEB_PUBLIC_HOST=""
+WEB_DISABLE_REG="false"
+
+detect_system_lang() {
+  if [ -n "${ET_LANG:-}" ]; then
+    local env_l
+    env_l="$(printf '%s' "$ET_LANG" | tr '[:upper:]' '[:lower:]')"
+    case "$env_l" in
+      zh*) printf 'zh'; return 0 ;;
+      en*) printf 'en'; return 0 ;;
+    esac
+  fi
+
+  local locale_str="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+  locale_str="$(printf '%s' "$locale_str" | tr '[:upper:]' '[:lower:]')"
+  case "$locale_str" in
+    zh*)
+      printf 'zh'
+      return 0
+      ;;
+  esac
+
+  if [ "$OS_TYPE" = "macos" ] && [ -z "$locale_str" ] && command -v defaults >/dev/null 2>&1; then
+    local mac_langs
+    mac_langs="$(defaults read -g AppleLanguages 2>/dev/null | head -n 3 | tr '[:upper:]' '[:lower:]' || true)"
+    case "$mac_langs" in
+      *zh*)
+        printf 'zh'
+        return 0
+        ;;
+    esac
+  fi
+
+  printf 'en'
+}
+
+refresh_ui_lang() {
+  if [ -n "${ET_LANG:-}" ]; then
+    UI_LANG="$(detect_system_lang)"
+  elif [ "$SAVED_UI_LANG" = "zh" ] || [ "$SAVED_UI_LANG" = "en" ]; then
+    UI_LANG="$SAVED_UI_LANG"
+  else
+    UI_LANG="$(detect_system_lang)"
+  fi
+}
+
+msg() {
+  if [ "$UI_LANG" = "zh" ]; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$2"
+  fi
+}
+
+load_state() {
+  if [ -r "$STATE_FILE" ]; then
+    local line key val
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        ''|\#*) continue ;;
+        *=*)
+          key="${line%%=*}"
+          val="${line#*=}"
+          val="${val#\"}"
+          val="${val%\"}"
+          case "$key" in
+            GH_PROXY)
+              if [ -z "${GH_PROXY:-}" ]; then
+                GH_PROXY="$val"
+              fi
+              ;;
+            NODE_MODE)         NODE_MODE="$val" ;;
+            WEB_CONFIG_SERVER) WEB_CONFIG_SERVER="$val" ;;
+            WEB_NODE_HOSTNAME) WEB_NODE_HOSTNAME="$val" ;;
+            UI_LANG)           SAVED_UI_LANG="$val" ;;
+          esac
+          ;;
+      esac
+    done < "$STATE_FILE"
+  fi
+  refresh_ui_lang
+}
+
+save_state() {
+  mkdir -p "$CONF_DIR"
+  local clean_proxy="${GH_PROXY%/}"
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  cat > "$STATE_FILE" <<EOF
+# EasyTier Manager settings
+GH_PROXY="${clean_proxy}"
+NODE_MODE="${NODE_MODE}"
+WEB_CONFIG_SERVER="${WEB_CONFIG_SERVER}"
+WEB_NODE_HOSTNAME="${WEB_NODE_HOSTNAME}"
+UI_LANG="${SAVED_UI_LANG}"
+EOF
+  umask "$old_umask"
+  chmod 0600 "$STATE_FILE"
+}
+
+load_web_state() {
+  if [ -r "$WEB_ENV_FILE" ]; then
+    local line key val
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        ''|\#*) continue ;;
+        *=*)
+          key="${line%%=*}"
+          val="${line#*=}"
+          val="${val#\"}"
+          val="${val%\"}"
+          case "$key" in
+            WEB_API_PORT)    WEB_API_PORT="$val" ;;
+            WEB_CFG_PORT)    WEB_CFG_PORT="$val" ;;
+            WEB_CFG_PROTO)   WEB_CFG_PROTO="$val" ;;
+            WEB_PUBLIC_HOST) WEB_PUBLIC_HOST="$val" ;;
+            WEB_DISABLE_REG) WEB_DISABLE_REG="$val" ;;
+          esac
+          ;;
+      esac
+    done < "$WEB_ENV_FILE"
+  fi
+}
+
+save_web_state() {
+  mkdir -p "$CONF_DIR"
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  cat > "$WEB_ENV_FILE" <<EOF
+# EasyTier Self-Hosted Web Console settings
+WEB_API_PORT="${WEB_API_PORT}"
+WEB_CFG_PORT="${WEB_CFG_PORT}"
+WEB_CFG_PROTO="${WEB_CFG_PROTO}"
+WEB_PUBLIC_HOST="${WEB_PUBLIC_HOST}"
+WEB_DISABLE_REG="${WEB_DISABLE_REG}"
+EOF
+  umask "$old_umask"
+  chmod 0600 "$WEB_ENV_FILE"
+}
+
+# Initialize language immediately on startup
+load_state
+
+# ------------------------------------------------------------------------------
 # Logging & Interactive Prompt Helpers
 # ------------------------------------------------------------------------------
 
@@ -139,7 +298,7 @@ prompt_secret() {
   local reply=""
 
   if [ -n "$default_val" ]; then
-    printf '%s [留空保持现有密钥]: ' "$prompt_text" >&2
+    printf '%s [%s]: ' "$prompt_text" "$(msg "留空保持现有密钥" "Enter to keep current")" >&2
   else
     printf '%s: ' "$prompt_text" >&2
   fi
@@ -188,7 +347,7 @@ prompt_yes_no() {
 }
 
 pause_enter() {
-  printf '\n按回车键返回菜单...' >&2
+  printf '\n%s' "$(msg "按回车键返回菜单..." "Press Enter to return to menu...")" >&2
   if [ -t 0 ]; then
     IFS= read -r _ || true
   elif [ -r /dev/tty ]; then
@@ -202,111 +361,11 @@ ensure_root() {
   fi
   if [ "${EUID:-$(id -u)}" -ne 0 ]; then
     if command -v sudo >/dev/null 2>&1 && { [ -t 0 ] || [ -r /dev/tty ]; }; then
-      info "需要管理员权限，正在通过 sudo 重新执行..."
+      info "$(msg "需要管理员权限，正在通过 sudo 重新执行..." "Root privileges required; re-running via sudo...")"
       exec sudo -E bash "$0" "$@"
     fi
-    die "请使用 root 权限运行，例如: sudo et $*"
+    die "$(msg "请使用 root 权限运行，例如" "Please run as root, e.g."): sudo et $*"
   fi
-}
-
-# ------------------------------------------------------------------------------
-# Persistent State (manager.env & web.env)
-# ------------------------------------------------------------------------------
-
-GH_PROXY="${GH_PROXY:-}"
-NODE_MODE="toml"
-WEB_CONFIG_SERVER=""
-WEB_NODE_HOSTNAME=""
-
-WEB_API_PORT="11211"
-WEB_CFG_PORT="22020"
-WEB_CFG_PROTO="udp"
-WEB_PUBLIC_HOST=""
-WEB_DISABLE_REG="false"
-
-load_state() {
-  if [ -f "$STATE_FILE" ]; then
-    local line key val
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in
-        ''|\#*) continue ;;
-        *=*)
-          key="${line%%=*}"
-          val="${line#*=}"
-          val="${val#\"}"
-          val="${val%\"}"
-          case "$key" in
-            GH_PROXY)
-              if [ -z "${GH_PROXY:-}" ]; then
-                GH_PROXY="$val"
-              fi
-              ;;
-            NODE_MODE)         NODE_MODE="$val" ;;
-            WEB_CONFIG_SERVER) WEB_CONFIG_SERVER="$val" ;;
-            WEB_NODE_HOSTNAME) WEB_NODE_HOSTNAME="$val" ;;
-          esac
-          ;;
-      esac
-    done < "$STATE_FILE"
-  fi
-}
-
-save_state() {
-  mkdir -p "$CONF_DIR"
-  local clean_proxy="${GH_PROXY%/}"
-  local old_umask
-  old_umask="$(umask)"
-  umask 077
-  cat > "$STATE_FILE" <<EOF
-# EasyTier Manager settings
-GH_PROXY="${clean_proxy}"
-NODE_MODE="${NODE_MODE}"
-WEB_CONFIG_SERVER="${WEB_CONFIG_SERVER}"
-WEB_NODE_HOSTNAME="${WEB_NODE_HOSTNAME}"
-EOF
-  umask "$old_umask"
-  chmod 0600 "$STATE_FILE"
-}
-
-load_web_state() {
-  if [ -f "$WEB_ENV_FILE" ]; then
-    local line key val
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in
-        ''|\#*) continue ;;
-        *=*)
-          key="${line%%=*}"
-          val="${line#*=}"
-          val="${val#\"}"
-          val="${val%\"}"
-          case "$key" in
-            WEB_API_PORT)    WEB_API_PORT="$val" ;;
-            WEB_CFG_PORT)    WEB_CFG_PORT="$val" ;;
-            WEB_CFG_PROTO)   WEB_CFG_PROTO="$val" ;;
-            WEB_PUBLIC_HOST) WEB_PUBLIC_HOST="$val" ;;
-            WEB_DISABLE_REG) WEB_DISABLE_REG="$val" ;;
-          esac
-          ;;
-      esac
-    done < "$WEB_ENV_FILE"
-  fi
-}
-
-save_web_state() {
-  mkdir -p "$CONF_DIR"
-  local old_umask
-  old_umask="$(umask)"
-  umask 077
-  cat > "$WEB_ENV_FILE" <<EOF
-# EasyTier Self-Hosted Web Console settings
-WEB_API_PORT="${WEB_API_PORT}"
-WEB_CFG_PORT="${WEB_CFG_PORT}"
-WEB_CFG_PROTO="${WEB_CFG_PROTO}"
-WEB_PUBLIC_HOST="${WEB_PUBLIC_HOST}"
-WEB_DISABLE_REG="${WEB_DISABLE_REG}"
-EOF
-  umask "$old_umask"
-  chmod 0600 "$WEB_ENV_FILE"
 }
 
 build_download_url() {
@@ -330,7 +389,7 @@ detect_arch() {
       case "$raw_arch" in
         arm64|aarch64) printf 'aarch64' ;;
         x86_64|amd64)  printf 'x86_64' ;;
-        *) die "不支持的 macOS 架构: $raw_arch" ;;
+        *) die "$(msg "不支持的 macOS 架构" "Unsupported macOS architecture"): $raw_arch" ;;
       esac
       ;;
     linux)
@@ -356,11 +415,11 @@ detect_arch() {
         riscv64)        printf 'riscv64' ;;
         loongarch64)    printf 'loongarch64' ;;
         ppc64le)        printf 'ppc64le' ;;
-        *) die "不支持的 Linux 架构: $raw_arch" ;;
+        *) die "$(msg "不支持的 Linux 架构" "Unsupported Linux architecture"): $raw_arch" ;;
       esac
       ;;
     *)
-      die "不支持的操作系统: $OS_TYPE（仅支持 Linux 与 macOS）"
+      die "$(msg "不支持的操作系统（仅支持 Linux 与 macOS）" "Unsupported OS (only Linux and macOS are supported)"): $OS_TYPE"
       ;;
   esac
 }
@@ -414,9 +473,9 @@ ensure_dependencies() {
     return 0
   fi
 
-  info "正在安装缺失的基础依赖: ${missing[*]}"
+  info "$(msg "正在安装缺失的基础依赖" "Installing missing base packages"): ${missing[*]}"
   if [ "$OS_TYPE" = "macos" ]; then
-    die "缺少依赖工具: ${missing[*]}，请先安装 Xcode Command Line Tools 或 Homebrew"
+    die "$(msg "缺少依赖工具，请先安装 Xcode Command Line Tools" "Missing required tools; please install Xcode Command Line Tools"): ${missing[*]}"
   fi
 
   if command -v apt-get >/dev/null 2>&1; then
@@ -431,14 +490,14 @@ ensure_dependencies() {
   elif command -v pacman >/dev/null 2>&1; then
     pacman -Sy --noconfirm "${missing[@]}" ca-certificates
   else
-    die "无法自动安装依赖 (${missing[*]})，请手动安装后重试"
+    die "$(msg "无法自动安装依赖，请手动安装后重试" "Cannot auto-install packages; please install manually"): ${missing[*]}"
   fi
 }
 
 http_get_file() {
   local url="$1"
   local dest="$2"
-  curl -fL --connect-timeout 15 --retry 2 -sS "$url" -o "$dest"
+  curl -fL --connect-timeout 15 --retry 3 --retry-delay 1 -sS "$url" -o "$dest"
 }
 
 fetch_latest_version() {
@@ -462,7 +521,7 @@ fetch_latest_version() {
     esac
   fi
 
-  [ -n "$tag" ] || die "无法获取 EasyTier 最新版本号，请检查网络或配置 GitHub 加速代理 (et proxy)"
+  [ -n "$tag" ] || die "$(msg "无法获取 EasyTier 最新版本号，请检查网络或配置代理 (et proxy)" "Failed to fetch latest EasyTier version; check network or set mirror via 'et proxy'")"
   printf '%s' "$tag"
 }
 
@@ -475,7 +534,7 @@ compute_sha256() {
   elif command -v openssl >/dev/null 2>&1; then
     openssl dgst -sha256 "$file_path" | awk '{print $NF}'
   else
-    die "未找到 sha256sum / shasum / openssl，无法校验文件完整性"
+    die "$(msg "未找到 sha256sum / shasum / openssl，无法校验完整性" "No SHA-256 tool found (sha256sum/shasum/openssl)")"
   fi
 }
 
@@ -497,7 +556,7 @@ verify_asset_checksum() {
   ' "$sums_file")"
 
   if [ -z "$expected" ]; then
-    warn "SHA256SUMS 中未找到 ${asset_name} 条目，跳过哈希匹配"
+    warn "$(msg "SHA256SUMS 中未找到对应条目，跳过哈希比对" "Asset entry not found in SHA256SUMS; skipping hash check"): ${asset_name}"
     return 0
   fi
 
@@ -505,25 +564,25 @@ verify_asset_checksum() {
   actual="$(compute_sha256 "$archive_file" | tr '[:upper:]' '[:lower:]')"
 
   if [ "$actual" != "$expected" ]; then
-    err "SHA-256 校验失败！"
-    err "期望值: $expected"
-    err "实际值: $actual"
+    err "$(msg "SHA-256 完整性校验失败！" "SHA-256 checksum verification FAILED!")"
+    err "Expected: $expected"
+    err "Actual  : $actual"
     return 1
   fi
 
-  ok "SHA-256 完整性校验通过 (${actual:0:16}...)"
+  ok "$(msg "SHA-256 完整性校验通过" "SHA-256 checksum verified") (${actual:0:16}...)"
   return 0
 }
 
 get_installed_version() {
   if [ ! -x "$CORE_BIN" ]; then
-    printf '未安装'
+    msg "未安装" "not installed"
     return 0
   fi
   local ver
   ver="$("$CORE_BIN" --version 2>/dev/null | head -n 1 | awk '{print $NF}' || true)"
   if [ -z "$ver" ]; then
-    printf '已安装'
+    msg "已安装" "installed"
   else
     printf '%s' "$ver"
   fi
@@ -539,7 +598,7 @@ install_easytier_core() {
   load_state
 
   if [ -z "$target_version" ]; then
-    info "正在查询 EasyTier 官方最新版本..."
+    info "$(msg "正在查询 EasyTier 官方最新版本..." "Querying latest official EasyTier release...")"
     target_version="$(fetch_latest_version)"
   fi
 
@@ -559,12 +618,12 @@ install_easytier_core() {
   local work_dir
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/easytier-install.XXXXXX")"
 
-  info "目标版本: ${target_version} (${OS_TYPE}/$(detect_arch))"
-  info "下载地址: ${zip_url}"
+  info "$(msg "目标版本" "Target release"): ${target_version} (${OS_TYPE}/$(detect_arch))"
+  info "$(msg "下载地址" "Download URL"): ${zip_url}"
 
   if ! http_get_file "$zip_url" "${work_dir}/${asset_name}"; then
     rm -rf "$work_dir"
-    die "下载 ${asset_name} 失败，请检查网络连接或使用 'et proxy' 配置加速镜像"
+    die "$(msg "下载失败，请检查网络连接或使用 'et proxy' 配置加速镜像" "Download failed; check network or configure a mirror via 'et proxy'")"
   fi
 
   if http_get_file "$sums_url" "${work_dir}/SHA256SUMS" 2>/dev/null; then
@@ -573,7 +632,7 @@ install_easytier_core() {
       exit 1
     fi
   else
-    warn "未能下载 SHA256SUMS，跳过远程校验"
+    warn "$(msg "未能下载 SHA256SUMS，跳过远程校验" "Could not fetch SHA256SUMS; skipping remote checksum")"
   fi
 
   mkdir -p "${work_dir}/extracted"
@@ -586,19 +645,19 @@ install_easytier_core() {
 
   if [ -z "$found_core" ] || [ -z "$found_cli" ]; then
     rm -rf "$work_dir"
-    die "压缩包结构异常，未找到 easytier-core 或 easytier-cli"
+    die "$(msg "压缩包结构异常，未找到 easytier-core 或 easytier-cli" "Archive missing easytier-core or easytier-cli")"
   fi
 
   local core_was_running=0
   local web_was_running=0
   if is_service_running; then
     core_was_running=1
-    info "检测到节点服务正在运行，升级前先暂停服务..."
+    info "$(msg "检测到节点服务正在运行，升级前先暂停服务..." "Stopping running EasyTier node service before upgrade...")"
     service_stop || true
   fi
   if is_web_service_running; then
     web_was_running=1
-    info "检测到 ET-Web 面板服务正在运行，升级前先暂停服务..."
+    info "$(msg "检测到 ET-Web 面板服务正在运行，升级前先暂停服务..." "Stopping running ET-Web console service before upgrade...")"
     web_service_stop || true
   fi
 
@@ -620,17 +679,17 @@ install_easytier_core() {
   rm -rf "$work_dir"
 
   if [ -x "$WEB_EMBED_BIN" ]; then
-    ok "EasyTier ${target_version} (含 core / cli / web-embed) 已安装至 ${INSTALL_DIR}/bin"
+    ok "EasyTier ${target_version} (core / cli / web-embed) -> ${INSTALL_DIR}/bin"
   else
-    ok "EasyTier ${target_version} (core / cli) 已安装至 ${INSTALL_DIR}/bin"
+    ok "EasyTier ${target_version} (core / cli) -> ${INSTALL_DIR}/bin"
   fi
 
   if [ "$web_was_running" -eq 1 ]; then
-    info "正在恢复启动 ET-Web 面板服务..."
+    info "$(msg "正在恢复启动 ET-Web 面板服务..." "Restarting ET-Web console service...")"
     web_service_start
   fi
   if [ "$core_was_running" -eq 1 ]; then
-    info "正在恢复启动 EasyTier 节点服务..."
+    info "$(msg "正在恢复启动 EasyTier 节点服务..." "Restarting EasyTier node service...")"
     service_start
   fi
 }
@@ -906,7 +965,7 @@ write_toml_config() {
 }
 
 # ------------------------------------------------------------------------------
-# Node Service Definition Renderers (TOML Mode & ET-Web Managed Mode)
+# Node & ET-Web Service Definition Renderers (systemd / OpenRC / launchd)
 # ------------------------------------------------------------------------------
 
 build_core_cmd_args() {
@@ -1020,10 +1079,6 @@ EOF
 </plist>
 EOF
 }
-
-# ------------------------------------------------------------------------------
-# ET-Web Server Definition Renderers (systemd / OpenRC / launchd)
-# ------------------------------------------------------------------------------
 
 build_web_cmd_args() {
   load_web_state
@@ -1167,7 +1222,7 @@ install_service_definition() {
       chown root:wheel "$LAUNCHD_CORE_PLIST" 2>/dev/null || true
       ;;
     *)
-      die "未检测到受支持的服务管理器 (systemd / OpenRC / launchd)"
+      die "$(msg "未检测到受支持的服务管理器 (systemd / OpenRC / launchd)" "No supported init manager found (systemd / OpenRC / launchd)")"
       ;;
   esac
 }
@@ -1215,24 +1270,24 @@ cleanup_conflicting_legacy_daemons() {
   for legacy_label in "com.easytier.core" "com.easytier.service" "com.easytier.daemon"; do
     legacy_plist="${ET_ROOT_PREFIX}/Library/LaunchDaemons/${legacy_label}.plist"
     if [ -f "$legacy_plist" ]; then
-      info "检测到旧版冲突 LaunchDaemon (${legacy_plist})，正在自动停用并清理..."
+      info "$(msg "检测到旧版冲突 LaunchDaemon，正在自动停用并清理" "Removing conflicting legacy LaunchDaemon"): ${legacy_plist}"
       if [ "$(detect_init_system)" = "launchd" ] && command -v launchctl >/dev/null 2>&1; then
         launchctl bootout "system/${legacy_label}" >/dev/null 2>&1 || true
         launchctl unload "$legacy_plist" >/dev/null 2>&1 || true
       fi
       rm -f "$legacy_plist"
-      ok "已移除冲突的旧版守护配置: ${legacy_plist}"
+      ok "$(msg "已移除旧版守护配置" "Removed legacy daemon plist"): ${legacy_plist}"
     fi
   done
 }
 
 service_start() {
   load_state
-  [ -x "$CORE_BIN" ] || die "尚未安装 EasyTier 核心二进制，请先执行 'et install'"
+  [ -x "$CORE_BIN" ] || die "$(msg "尚未安装 EasyTier 核心二进制，请先执行 'et install'" "EasyTier core is not installed; run 'et install' first")"
   if [ "$NODE_MODE" = "web" ]; then
-    [ -n "$WEB_CONFIG_SERVER" ] || die "尚未配置 ET-Web 服务器地址，请先执行 'et join-web'"
+    [ -n "$WEB_CONFIG_SERVER" ] || die "$(msg "尚未配置 ET-Web 服务器地址，请先执行 'et join-web'" "ET-Web server URI not set; run 'et join-web' first")"
   else
-    [ -f "$CONFIG_FILE" ] || die "尚未生成组网配置文件 (${CONFIG_FILE})，请先执行 'et setup' 或 'et join-web'"
+    [ -f "$CONFIG_FILE" ] || die "$(msg "尚未生成配置文件，请先执行 'et setup' 或 'et join-web'" "Config file missing; run 'et setup' or 'et join-web' first")"
   fi
 
   cleanup_conflicting_legacy_daemons
@@ -1242,10 +1297,10 @@ service_start() {
   init_sys="$(detect_init_system)"
   case "$init_sys" in
     systemd)
-      systemctl start easytier
+      systemctl restart easytier
       ;;
     openrc)
-      rc-service easytier start
+      rc-service easytier restart 2>/dev/null || rc-service easytier start
       ;;
     launchd)
       launchctl bootout "system/${LAUNCHD_CORE_LABEL}" >/dev/null 2>&1 || true
@@ -1255,10 +1310,10 @@ service_start() {
       launchctl kickstart -k "system/${LAUNCHD_CORE_LABEL}" >/dev/null 2>&1 || true
       ;;
     *)
-      die "当前系统不支持服务管理"
+      die "$(msg "当前系统不支持服务管理" "Service management is not supported on this host")"
       ;;
   esac
-  ok "EasyTier 节点服务已启动 (模式: ${NODE_MODE})"
+  ok "$(msg "EasyTier 节点服务已启动" "EasyTier node service started") (mode: ${NODE_MODE})"
 }
 
 service_stop() {
@@ -1277,7 +1332,7 @@ service_stop() {
       fi
       ;;
   esac
-  ok "EasyTier 节点服务已停止"
+  ok "$(msg "EasyTier 节点服务已停止" "EasyTier node service stopped")"
 }
 
 service_restart() {
@@ -1300,7 +1355,7 @@ service_enable() {
     launchd)
       ;;
   esac
-  ok "已开启 EasyTier 节点开机自启"
+  ok "$(msg "已开启 EasyTier 节点开机自启" "Enabled EasyTier node autostart on boot")"
 }
 
 service_disable() {
@@ -1318,13 +1373,13 @@ service_disable() {
       rm -f "$LAUNCHD_CORE_PLIST"
       ;;
   esac
-  ok "已取消 EasyTier 节点开机自启"
+  ok "$(msg "已取消 EasyTier 节点开机自启" "Disabled EasyTier node autostart")"
 }
 
 service_status() {
   local init_sys
   init_sys="$(detect_init_system)"
-  printf '%s=== EasyTier 节点服务状态 (%s) ===%s\n' "$C_BOLD" "$init_sys" "$C_RESET"
+  printf '%s=== %s (%s) ===%s\n' "$C_BOLD" "$(msg "EasyTier 节点服务状态" "EasyTier Node Service Status")" "$init_sys" "$C_RESET"
   case "$init_sys" in
     systemd)
       systemctl --no-pager -l status easytier || true
@@ -1334,13 +1389,13 @@ service_status() {
       ;;
     launchd)
       if [ -f "$LAUNCHD_CORE_PLIST" ]; then
-        launchctl print "system/${LAUNCHD_CORE_LABEL}" 2>/dev/null | head -n 35 || echo "服务未加载"
+        launchctl print "system/${LAUNCHD_CORE_LABEL}" 2>/dev/null | head -n 35 || echo "$(msg "服务未加载" "Service not loaded")"
       else
-        echo "LaunchDaemon 尚未注册 (${LAUNCHD_CORE_PLIST})"
+        echo "$(msg "LaunchDaemon 尚未注册" "LaunchDaemon not registered") (${LAUNCHD_CORE_PLIST})"
       fi
       ;;
     *)
-      echo "未知服务管理器"
+      echo "$(msg "未知服务管理器" "Unknown service manager")"
       ;;
   esac
 }
@@ -1367,7 +1422,7 @@ service_logs() {
       fi
       ;;
     *)
-      die "当前环境不支持日志查看"
+      die "$(msg "当前环境不支持日志查看" "Log viewing is unsupported in this environment")"
       ;;
   esac
 }
@@ -1400,7 +1455,7 @@ install_web_service_definition() {
       chown root:wheel "$LAUNCHD_WEB_PLIST" 2>/dev/null || true
       ;;
     *)
-      die "未检测到受支持的服务管理器 (systemd / OpenRC / launchd)"
+      die "$(msg "未检测到受支持的服务管理器" "No supported service manager found")"
       ;;
   esac
 }
@@ -1425,7 +1480,7 @@ is_web_service_running() {
 }
 
 web_service_start() {
-  [ -x "$WEB_EMBED_BIN" ] || die "尚未安装 easytier-web-embed（当前架构可能不包含或尚未执行 'et install'）"
+  [ -x "$WEB_EMBED_BIN" ] || die "$(msg "尚未安装 easytier-web-embed，请先执行 'et install'" "easytier-web-embed not found; run 'et install' first")"
   load_web_state
   install_web_service_definition
 
@@ -1434,11 +1489,11 @@ web_service_start() {
   case "$init_sys" in
     systemd)
       systemctl enable easytier-web >/dev/null 2>&1 || true
-      systemctl start easytier-web
+      systemctl restart easytier-web
       ;;
     openrc)
       rc-update add easytier-web default >/dev/null 2>&1 || true
-      rc-service easytier-web start
+      rc-service easytier-web restart 2>/dev/null || rc-service easytier-web start
       ;;
     launchd)
       launchctl bootout "system/${LAUNCHD_WEB_LABEL}" >/dev/null 2>&1 || true
@@ -1448,10 +1503,10 @@ web_service_start() {
       launchctl kickstart -k "system/${LAUNCHD_WEB_LABEL}" >/dev/null 2>&1 || true
       ;;
     *)
-      die "当前系统不支持服务管理"
+      die "$(msg "当前系统不支持服务管理" "Service management unsupported on this host")"
       ;;
   esac
-  ok "ET-Web 控制台服务已启动并设为开机自启"
+  ok "$(msg "ET-Web 控制台服务已启动并设为开机自启" "ET-Web console service started and enabled on boot")"
 }
 
 web_service_stop() {
@@ -1470,7 +1525,7 @@ web_service_stop() {
       fi
       ;;
   esac
-  ok "ET-Web 控制台服务已停止"
+  ok "$(msg "ET-Web 控制台服务已停止" "ET-Web console service stopped")"
 }
 
 web_service_disable() {
@@ -1491,18 +1546,18 @@ web_service_disable() {
       rm -f "$LAUNCHD_WEB_PLIST"
       ;;
   esac
-  ok "已移除 ET-Web 后台服务（数据库 ${WEB_DB_FILE} 已安全保留）"
+  ok "$(msg "已移除 ET-Web 后台服务（SQLite 数据库已保留）" "Removed ET-Web background service (SQLite database preserved)")"
 }
 
 web_service_status() {
   load_web_state
   local init_sys
   init_sys="$(detect_init_system)"
-  printf '%s=== ET-Web 控制台服务状态 (%s) ===%s\n' "$C_BOLD" "$init_sys" "$C_RESET"
-  printf '  面板与 API 端口 : TCP %s\n' "$WEB_API_PORT"
-  printf '  配置下发端口    : %s %s\n' "$WEB_CFG_PROTO" "$WEB_CFG_PORT"
-  printf '  禁止新用户注册  : %s\n' "$WEB_DISABLE_REG"
-  printf '  SQLite 数据库   : %s\n\n' "$WEB_DB_FILE"
+  printf '%s=== %s (%s) ===%s\n' "$C_BOLD" "$(msg "ET-Web 控制台服务状态" "ET-Web Console Service Status")" "$init_sys" "$C_RESET"
+  printf '  %-18s : TCP %s\n' "$(msg "面板与 API 端口" "Web & API Port")" "$WEB_API_PORT"
+  printf '  %-18s : %s %s\n' "$(msg "配置同步端口" "Config Sync Port")" "$WEB_CFG_PROTO" "$WEB_CFG_PORT"
+  printf '  %-18s : %s\n' "$(msg "禁止新用户注册" "Registration Lock")" "$WEB_DISABLE_REG"
+  printf '  %-18s : %s\n\n' "$(msg "SQLite 数据库" "SQLite Database")" "$WEB_DB_FILE"
   case "$init_sys" in
     systemd)
       systemctl --no-pager -l status easytier-web || true
@@ -1512,9 +1567,9 @@ web_service_status() {
       ;;
     launchd)
       if [ -f "$LAUNCHD_WEB_PLIST" ]; then
-        launchctl print "system/${LAUNCHD_WEB_LABEL}" 2>/dev/null | head -n 30 || echo "服务未加载"
+        launchctl print "system/${LAUNCHD_WEB_LABEL}" 2>/dev/null | head -n 30 || echo "$(msg "服务未加载" "Service not loaded")"
       else
-        echo "ET-Web LaunchDaemon 尚未注册"
+        echo "$(msg "ET-Web LaunchDaemon 尚未注册" "ET-Web LaunchDaemon not registered")"
       fi
       ;;
   esac
@@ -1542,7 +1597,7 @@ web_service_logs() {
       fi
       ;;
     *)
-      die "当前环境不支持日志查看"
+      die "$(msg "当前环境不支持日志查看" "Log viewing unsupported")"
       ;;
   esac
 }
@@ -1553,7 +1608,7 @@ web_service_logs() {
 
 setup_interactive() {
   if [ ! -x "$CORE_BIN" ] && [ "${ET_SKIP_BINARY_INSTALL:-0}" != "1" ]; then
-    info "未检测到 EasyTier 核心组件，先自动为您安装..."
+    info "$(msg "未检测到 EasyTier 核心组件，先自动为您安装..." "EasyTier core not found; installing automatically...")"
     install_easytier_core ""
   fi
 
@@ -1566,29 +1621,29 @@ setup_interactive() {
     cur_host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "easytier-node")"
   fi
 
-  printf '\n%s=== EasyTier 多隧道组网配置向导 (本地 TOML 模式) ===%s\n' "$C_BOLD" "$C_RESET"
-  printf '提示: 默认自动为您开启 TCP / UDP / WS / WSS / WG 全协议双栈监听。\n\n'
+  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "EasyTier 多隧道组网配置向导 (本地 TOML 模式)" "EasyTier Multi-Tunnel Setup Wizard (Local TOML Mode)")" "$C_RESET"
+  printf '%s\n\n' "$(msg "提示: 默认自动开启 TCP / UDP / WS / WSS / WG 全协议双栈监听。" "Note: Enables TCP / UDP / WS / WSS / WG dual-stack listeners by default.")"
 
   local net_name=""
   while [ -z "$net_name" ]; do
-    net_name="$(prompt_line "1. 网络名称 (network_name)" "$cur_name")"
-    [ -n "$net_name" ] || warn "网络名称不能为空"
+    net_name="$(prompt_line "$(msg "1. 网络名称 (network_name)" "1. Network name (network_name)")" "$cur_name")"
+    [ -n "$net_name" ] || warn "$(msg "网络名称不能为空" "Network name cannot be empty")"
   done
 
   local net_secret=""
   while [ -z "$net_secret" ]; do
-    net_secret="$(prompt_secret "2. 网络密钥 (network_secret，建议使用高强度密码)" "$cur_secret")"
-    [ -n "$net_secret" ] || warn "网络密钥不能为空"
+    net_secret="$(prompt_secret "$(msg "2. 网络密钥 (network_secret)" "2. Network secret (network_secret)")" "$cur_secret")"
+    [ -n "$net_secret" ] || warn "$(msg "网络密钥不能为空" "Network secret cannot be empty")"
   done
 
   local node_hostname
-  node_hostname="$(prompt_line "3. 本机节点名称 (hostname)" "$cur_host")"
+  node_hostname="$(prompt_line "$(msg "3. 本机节点名称 (hostname)" "3. Node hostname")" "$cur_host")"
 
   local dhcp_mode="true"
   local ipv4_cidr=""
   local raw_ip
   while true; do
-    raw_ip="$(prompt_line "4. 虚拟 IPv4 地址 (留空启用 DHCP；如 192.168.240.10/24 设静态 IP；填 none 为纯中继无 IP)" "")"
+    raw_ip="$(prompt_line "$(msg "4. 虚拟 IPv4 (留空=DHCP；如 192.168.240.10/24=固定 IP；none=纯中继无 IP)" "4. Virtual IPv4 (empty=DHCP; e.g. 192.168.240.10/24=static; none=relay only)")" "")"
     if [ -z "$raw_ip" ]; then
       dhcp_mode="true"
       ipv4_cidr=""
@@ -1603,17 +1658,14 @@ setup_interactive() {
       dhcp_mode="false"
       break
     fi
-    warn "IPv4 地址格式无效，请输入如 192.168.240.10/24 或 none"
+    warn "$(msg "IPv4 格式无效，请输入如 192.168.240.10/24 或 none" "Invalid IPv4; enter e.g. 192.168.240.10/24 or none")"
   done
 
-  printf '\n对端节点 (Peers) 多隧道说明:\n'
-  printf '  - 支持 UDP/TCP/WS/WSS/WG 及 IPv6，当 UDP 不稳定时推荐连对端的 wss:// 或 wg:// 端口\n'
-  printf '  - 示例: wss://1.2.3.4:11012 , wg://1.2.3.4:11013 , udp://[2408:xxxx::1]:11010\n'
-  printf '  - 若本机是首台公网入口节点且无需主动连其他节点，输入: none\n'
+  printf '\n%s\n' "$(msg "对端节点 (Peers) 说明: 多个地址用逗号分隔，输入 none 表示不主动连其他节点。" "Peers: comma-separated URIs (wss://, wg://, tcp://, udp://), or 'none' for standalone hub.")"
 
   local peers_input peers_csv=""
   while true; do
-    peers_input="$(prompt_line "5. 对端节点地址 (多个用逗号分隔)" "$DEFAULT_PUBLIC_PEER")"
+    peers_input="$(prompt_line "$(msg "5. 对端节点地址" "5. Peer URIs")" "$DEFAULT_PUBLIC_PEER")"
     if [ "$peers_input" = "none" ] || [ "$peers_input" = "NONE" ]; then
       peers_csv=""
       break
@@ -1630,7 +1682,7 @@ setup_interactive() {
         p_item="$(printf '%s' "$p_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         [ -n "$p_item" ] || continue
         if ! validate_peer_uri "$p_item"; then
-          warn "无效的节点 URI: ${p_item}（需以 tcp://, udp://, ws://, wss://, wg://, quic:// 开头）"
+          warn "$(msg "无效的节点 URI" "Invalid peer URI"): ${p_item}"
           valid_all=0
           break
         fi
@@ -1645,7 +1697,7 @@ setup_interactive() {
   local subnets_csv=""
   while true; do
     local sub_input
-    sub_input="$(prompt_line "6. 子网代理 CIDR (可选，多个用逗号分隔，如 192.168.1.0/24，留空不启用)" "")"
+    sub_input="$(prompt_line "$(msg "6. 子网代理 CIDR (可选，如 192.168.1.0/24，留空不启用)" "6. Subnet proxy CIDRs (optional, comma-separated, Enter to skip)")" "")"
     if [ -z "$sub_input" ]; then
       subnets_csv=""
       break
@@ -1662,7 +1714,7 @@ setup_interactive() {
         [ -n "$s_item" ] || continue
         local norm_cidr
         if ! norm_cidr="$(validate_ipv4_cidr "$s_item")"; then
-          warn "无效的子网 CIDR: ${s_item}"
+          warn "$(msg "无效的子网 CIDR" "Invalid subnet CIDR"): ${s_item}"
           sub_ok=0
           break
         fi
@@ -1680,7 +1732,7 @@ setup_interactive() {
   local socks5_uri=""
   while true; do
     local raw_socks5
-    raw_socks5="$(prompt_line "7. SOCKS5 代理监听 (可选，输入端口如 7890 或 socks5://0.0.0.0:7890，留空不启用)" "")"
+    raw_socks5="$(prompt_line "$(msg "7. SOCKS5 代理端口 (可选，如 7890，留空不启用)" "7. Built-in SOCKS5 proxy port (optional, e.g. 7890, Enter to skip)")" "")"
     if [ -z "$raw_socks5" ] || [ "$raw_socks5" = "none" ]; then
       socks5_uri=""
       break
@@ -1688,44 +1740,44 @@ setup_interactive() {
     if socks5_uri="$(normalize_socks5_uri "$raw_socks5")"; then
       break
     fi
-    warn "SOCKS5 格式无效，请输入 1-65535 端口号或 socks5://IP:PORT"
+    warn "$(msg "SOCKS5 格式无效，请输入 1-65535 端口或 socks5://IP:PORT" "Invalid SOCKS5; enter port 1-65535 or socks5://IP:PORT")"
   done
 
   local default_proto="udp"
   while true; do
     local raw_proto
-    raw_proto="$(prompt_line "8. 默认传输协议 (udp/tcp/wss/wg/ws/quic，UDP 受限时可填 wss 或 wg)" "udp")"
+    raw_proto="$(prompt_line "$(msg "8. 默认传输协议 (udp/tcp/wss/wg/ws/quic)" "8. Default tunnel protocol (udp/tcp/wss/wg/ws/quic)")" "udp")"
     if default_proto="$(validate_protocol "$raw_proto")"; then
       break
     fi
-    warn "协议无效，可选值: udp, tcp, ws, wss, wg, quic"
+    warn "$(msg "协议无效" "Invalid protocol")"
   done
 
   local main_port="11010"
   while true; do
     local raw_port
-    raw_port="$(prompt_line "9. 主监听起始端口 (TCP/UDP=该端口, WS=+1, WSS=+2)" "11010")"
+    raw_port="$(prompt_line "$(msg "9. 主监听起始端口 (TCP/UDP=该端口, WS=+1, WSS=+2)" "9. Base listen port (TCP/UDP=base, WS=+1, WSS=+2)")" "11010")"
     if validate_port "$raw_port" && [ "$raw_port" -le 65530 ]; then
       main_port="$raw_port"
       break
     fi
-    warn "请输入 1 到 65530 之间的有效端口号"
+    warn "$(msg "请输入 1 到 65530 之间的端口号" "Enter a valid port between 1 and 65530")"
   done
 
   local default_wg_port=$((main_port + 3))
   local wg_port="$default_wg_port"
   while true; do
     local raw_wg_port
-    raw_wg_port="$(prompt_line "10. WireGuard (wg://) 隧道监听端口 (兼容旧节点可填 11011)" "$default_wg_port")"
+    raw_wg_port="$(prompt_line "$(msg "10. WireGuard (wg://) 监听端口" "10. WireGuard (wg://) listen port")" "$default_wg_port")"
     if validate_port "$raw_wg_port"; then
       wg_port="$raw_wg_port"
       break
     fi
-    warn "请输入 1 到 65535 之间的有效端口号"
+    warn "$(msg "请输入 1 到 65535 之间的端口号" "Enter a valid port between 1 and 65535")"
   done
 
   local enable_ipv6="true"
-  if ! prompt_yes_no "11. 是否开启 IPv6 全协议双栈监听 (TCP/UDP/WS/WSS/WG 均同时监听 [::])" "y"; then
+  if ! prompt_yes_no "$(msg "11. 是否开启 IPv6 全协议双栈监听 ([::])" "11. Enable IPv6 dual-stack listeners ([::])?")" "y"; then
     enable_ipv6="false"
   fi
 
@@ -1734,17 +1786,17 @@ setup_interactive() {
   if [ "$peers_csv" != "$DEFAULT_PUBLIC_PEER" ]; then
     default_priv="y"
   fi
-  if prompt_yes_no "12. 是否开启私有模式 (private_mode，自建节点建议选 y，用公共共享节点请选 n)" "$default_priv"; then
+  if prompt_yes_no "$(msg "12. 是否开启私有模式 (private_mode)" "12. Enable private mode (private_mode)?")" "$default_priv"; then
     private_mode="true"
   fi
 
   local latency_first="true"
-  if ! prompt_yes_no "13. 是否开启延迟优先路由 (latency_first)" "y"; then
+  if ! prompt_yes_no "$(msg "13. 是否开启延迟优先路由 (latency_first)" "13. Enable latency-first routing?")" "y"; then
     latency_first="false"
   fi
 
   local accept_dns="false"
-  if prompt_yes_no "14. 是否启用 Magic DNS (--accept-dns)" "n"; then
+  if prompt_yes_no "$(msg "14. 是否启用 Magic DNS (--accept-dns)" "14. Enable Magic DNS (--accept-dns)?")" "n"; then
     accept_dns="true"
   fi
 
@@ -1768,7 +1820,7 @@ setup_interactive() {
   NODE_MODE="toml"
   save_state
 
-  ok "多隧道配置文件已生成: ${CONFIG_FILE} (权限 0600)"
+  ok "$(msg "多隧道配置文件已生成" "Multi-tunnel config generated"): ${CONFIG_FILE} (0600)"
 
   if [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
     service_enable
@@ -1798,12 +1850,12 @@ setup_cli() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --name)
-        [ "$#" -ge 2 ] || die "--name 需要参数"
+        [ "$#" -ge 2 ] || die "--name requires a value"
         net_name="$2"
         shift 2
         ;;
       --secret)
-        [ "$#" -ge 2 ] || die "--secret 需要参数"
+        [ "$#" -ge 2 ] || die "--secret requires a value"
         net_secret="$2"
         shift 2
         ;;
@@ -1813,8 +1865,8 @@ setup_cli() {
         shift
         ;;
       --ipv4)
-        [ "$#" -ge 2 ] || die "--ipv4 需要参数"
-        ipv4_cidr="$(validate_ipv4_cidr "$2")" || die "无效的 IPv4/CIDR: $2"
+        [ "$#" -ge 2 ] || die "--ipv4 requires a value"
+        ipv4_cidr="$(validate_ipv4_cidr "$2")" || die "Invalid IPv4/CIDR: $2"
         dhcp_mode="false"
         shift 2
         ;;
@@ -1832,46 +1884,46 @@ setup_cli() {
         shift
         ;;
       --protocol)
-        [ "$#" -ge 2 ] || die "--protocol 需要参数"
-        default_proto="$(validate_protocol "$2")" || die "无效的传输协议: $2"
+        [ "$#" -ge 2 ] || die "--protocol requires a value"
+        default_proto="$(validate_protocol "$2")" || die "Invalid protocol: $2"
         shift 2
         ;;
       --socks5)
-        [ "$#" -ge 2 ] || die "--socks5 需要参数"
-        socks5_uri="$(normalize_socks5_uri "$2")" || die "无效的 SOCKS5 参数: $2"
+        [ "$#" -ge 2 ] || die "--socks5 requires a value"
+        socks5_uri="$(normalize_socks5_uri "$2")" || die "Invalid SOCKS5: $2"
         shift 2
         ;;
       --port)
-        [ "$#" -ge 2 ] || die "--port 需要参数"
+        [ "$#" -ge 2 ] || die "--port requires a value"
         if ! validate_port "$2" || [ "$2" -gt 65530 ]; then
-          die "无效的监听端口: $2"
+          die "Invalid port: $2"
         fi
         main_port="$2"
         shift 2
         ;;
       --wg-port)
-        [ "$#" -ge 2 ] || die "--wg-port 需要参数"
+        [ "$#" -ge 2 ] || die "--wg-port requires a value"
         if ! validate_port "$2"; then
-          die "无效的 WireGuard 端口: $2"
+          die "Invalid WireGuard port: $2"
         fi
         wg_port="$2"
         shift 2
         ;;
       --hostname)
-        [ "$#" -ge 2 ] || die "--hostname 需要参数"
+        [ "$#" -ge 2 ] || die "--hostname requires a value"
         node_hostname="$2"
         shift 2
         ;;
       --peer)
-        [ "$#" -ge 2 ] || die "--peer 需要参数"
-        validate_peer_uri "$2" || die "无效的 Peer URI: $2"
+        [ "$#" -ge 2 ] || die "--peer requires a value"
+        validate_peer_uri "$2" || die "Invalid peer URI: $2"
         peers_list+=("$2")
         shift 2
         ;;
       --subnet)
-        [ "$#" -ge 2 ] || die "--subnet 需要参数"
+        [ "$#" -ge 2 ] || die "--subnet requires a value"
         local norm_sub
-        norm_sub="$(validate_ipv4_cidr "$2")" || die "无效的子网 CIDR: $2"
+        norm_sub="$(validate_ipv4_cidr "$2")" || die "Invalid subnet CIDR: $2"
         subnets_list+=("$norm_sub")
         shift 2
         ;;
@@ -1892,13 +1944,13 @@ setup_cli() {
         shift
         ;;
       *)
-        die "未知的 setup 参数: $1"
+        die "Unknown setup argument: $1"
         ;;
     esac
   done
 
-  [ -n "$net_name" ] || die "非交互模式必须指定 --name <网络名称>"
-  [ -n "$net_secret" ] || die "非交互模式必须指定 --secret <网络密钥>"
+  [ -n "$net_name" ] || die "$(msg "必须指定 --name <网络名称>" "--name <network_name> is required")"
+  [ -n "$net_secret" ] || die "$(msg "必须指定 --secret <网络密钥>" "--secret <network_secret> is required")"
 
   local IFS=','
   local peers_csv="${peers_list[*]-}"
@@ -1925,7 +1977,7 @@ setup_cli() {
   NODE_MODE="toml"
   save_state
 
-  ok "配置文件已生成: ${CONFIG_FILE}"
+  ok "$(msg "配置文件已生成" "Configuration generated"): ${CONFIG_FILE}"
 
   if [ "$no_start" -eq 0 ] && [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
     service_enable
@@ -1948,31 +2000,25 @@ validate_web_server_target() {
 
 join_web_interactive() {
   if [ ! -x "$CORE_BIN" ] && [ "${ET_SKIP_BINARY_INSTALL:-0}" != "1" ]; then
-    info "未检测到 EasyTier 核心组件，先自动为您安装..."
+    info "$(msg "未检测到 EasyTier 核心组件，先自动为您安装..." "EasyTier core not found; installing automatically...")"
     install_easytier_core ""
   fi
 
   load_state
-  local default_host
-  default_host="${WEB_NODE_HOSTNAME:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "easytier-node")}"
-
-  printf '\n%s=== 接入 ET-Web 集中管控面板 (受管客户端模式) ===%s\n' "$C_BOLD" "$C_RESET"
-  printf '说明:\n'
-  printf '  - 接入自建 ET-Web 格式: udp://你的VPS公网IP:22020/你的网页注册账号\n'
-  printf '    (也支持 tcp://IP:22020/账号 或 IPv6 如 udp://[2408:xx::1]:22020/账号)\n'
-  printf '  - 接入后，本机的虚拟 IP、多协议对端 (WSS/WG/UDP)、子网代理均可直接在网页后台随时修改！\n\n'
+  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "接入 ET-Web 集中管控面板 (受管客户端模式)" "Join ET-Web Console (Managed Client Mode)")" "$C_RESET"
+  printf '%s\n\n' "$(msg "示例格式: tcp://et4.example.com:22020/你的用户名 或 udp://IP:22020/用户名" "Example: tcp://et4.example.com:22020/username or udp://IP:22020/username")"
 
   local srv_uri=""
   while true; do
-    srv_uri="$(prompt_line "1. ET-Web 配置服务器地址或账号" "$WEB_CONFIG_SERVER")"
+    srv_uri="$(prompt_line "$(msg "1. ET-Web 配置服务器地址" "1. ET-Web config server URI")" "$WEB_CONFIG_SERVER")"
     if validate_web_server_target "$srv_uri"; then
       break
     fi
-    warn "地址不能为空且不能包含空格"
+    warn "$(msg "地址不能为空且不能包含空格" "Server URI cannot be empty or contain spaces")"
   done
 
   local node_host
-  node_host="$(prompt_line "2. 本机在面板中显示的主机名 (hostname)" "$default_host")"
+  node_host="$(prompt_line "$(msg "2. 自定义主机名 (留空自动使用系统主机名)" "2. Custom hostname (leave empty to use system hostname)")" "$WEB_NODE_HOSTNAME")"
 
   NODE_MODE="web"
   WEB_CONFIG_SERVER="$srv_uri"
@@ -1980,7 +2026,7 @@ join_web_interactive() {
   save_state
 
   mkdir -p "$NODE_STATE_DIR"
-  ok "已切换为 ET-Web 受管模式: ${WEB_CONFIG_SERVER}"
+  ok "$(msg "已切换为 ET-Web 受管模式" "Switched to ET-Web managed mode"): ${WEB_CONFIG_SERVER}"
 
   if [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
     service_enable
@@ -1997,12 +2043,12 @@ join_web_cli() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --server|-w)
-        [ "$#" -ge 2 ] || die "--server 需要参数"
+        [ "$#" -ge 2 ] || die "--server requires a value"
         srv_uri="$2"
         shift 2
         ;;
       --hostname)
-        [ "$#" -ge 2 ] || die "--hostname 需要参数"
+        [ "$#" -ge 2 ] || die "--hostname requires a value"
         node_host="$2"
         shift 2
         ;;
@@ -2011,13 +2057,13 @@ join_web_cli() {
         shift
         ;;
       *)
-        die "未知的 join-web 参数: $1"
+        die "Unknown join-web argument: $1"
         ;;
     esac
   done
 
   if ! validate_web_server_target "$srv_uri"; then
-    die "必须指定有效的 --server <udp://IP:22020/账号>"
+    die "$(msg "必须指定有效的 --server <URI>" "Valid --server <URI> is required")"
   fi
 
   NODE_MODE="web"
@@ -2026,7 +2072,7 @@ join_web_cli() {
   save_state
   mkdir -p "$NODE_STATE_DIR"
 
-  ok "已配置 ET-Web 受管客户端: ${WEB_CONFIG_SERVER}"
+  ok "$(msg "已配置 ET-Web 受管客户端" "Configured ET-Web managed client"): ${WEB_CONFIG_SERVER}"
 
   if [ "$no_start" -eq 0 ] && [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
     service_enable
@@ -2040,51 +2086,50 @@ join_web_cli() {
 
 setup_web_server_interactive() {
   if [ ! -x "$WEB_EMBED_BIN" ] && [ "${ET_SKIP_BINARY_INSTALL:-0}" != "1" ]; then
-    info "未检测到 easytier-web-embed，正在为您下载安装官方组件..."
+    info "$(msg "未检测到 easytier-web-embed，正在自动安装..." "easytier-web-embed not found; installing...")"
     install_easytier_core ""
   fi
 
   load_web_state
-  printf '\n%s=== 部署私有 ET-Web 总控面板服务 (easytier-web-embed) ===%s\n' "$C_BOLD" "$C_RESET"
-  printf '说明: 单进程内嵌网页前端 + REST API + SQLite 数据库，适合部署在 1 台主力公网 VPS 上。\n\n'
+  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "部署私有 ET-Web 总控面板服务 (easytier-web-embed)" "Deploy Self-Hosted ET-Web Console (easytier-web-embed)")" "$C_RESET"
 
   local api_port="$WEB_API_PORT"
   while true; do
     local raw_api
-    raw_api="$(prompt_line "1. 网页控制台与 API 访问端口 (TCP)" "$WEB_API_PORT")"
+    raw_api="$(prompt_line "$(msg "1. 网页控制台与 API 端口 (TCP)" "1. Web Dashboard & API HTTP port (TCP)")" "$WEB_API_PORT")"
     if validate_port "$raw_api"; then
       api_port="$raw_api"
       break
     fi
-    warn "请输入 1-65535 之间的有效端口"
+    warn "$(msg "请输入 1-65535 有效端口" "Enter a valid port 1-65535")"
   done
 
   local cfg_port="$WEB_CFG_PORT"
   while true; do
     local raw_cfg
-    raw_cfg="$(prompt_line "2. 客户端心跳与配置下发端口 (双栈监听 IPv4 + IPv6)" "$WEB_CFG_PORT")"
+    raw_cfg="$(prompt_line "$(msg "2. 客户端配置同步端口 (IPv4+IPv6 双栈)" "2. Client config sync port (IPv4+IPv6 dual-stack)")" "$WEB_CFG_PORT")"
     if validate_port "$raw_cfg"; then
       cfg_port="$raw_cfg"
       break
     fi
-    warn "请输入 1-65535 之间的有效端口"
+    warn "$(msg "请输入 1-65535 有效端口" "Enter a valid port 1-65535")"
   done
 
   local cfg_proto="$WEB_CFG_PROTO"
   while true; do
     local raw_p
-    raw_p="$(prompt_line "3. 配置下发通信协议 (udp/tcp/ws，若跨网 UDP 不稳可选 tcp 或 ws)" "$WEB_CFG_PROTO")"
+    raw_p="$(prompt_line "$(msg "3. 配置同步协议 (tcp/udp/ws，跨境推荐 tcp)" "3. Config sync protocol (tcp/udp/ws; tcp recommended across WAN)")" "tcp")"
     if cfg_proto="$(validate_web_cfg_protocol "$raw_p")"; then
       break
     fi
-    warn "仅支持 udp, tcp 或 ws"
+    warn "$(msg "仅支持 tcp, udp 或 ws" "Supported: tcp, udp, ws")"
   done
 
   local pub_host
-  pub_host="$(prompt_line "4. 本机公网 IP 或域名 (可选，用于面板生成客户端接入命令，留空自动识别)" "$WEB_PUBLIC_HOST")"
+  pub_host="$(prompt_line "$(msg "4. 公网域名或 IP (可选，用于面板生成接入命令)" "4. Public domain or IP (optional, shown in enrollment hints)")" "$WEB_PUBLIC_HOST")"
 
   local disable_reg="false"
-  if prompt_yes_no "5. 是否禁止新用户注册 (首次部署请选 n 先去网页注册你自己的管理员账号，注册后再开启锁定)" "n"; then
+  if prompt_yes_no "$(msg "5. 是否禁止新用户注册 (首次部署选 n 先注册管理员，之后运行 et web lock)" "5. Disable new user sign-ups? (Choose n first to register admin, then run 'et web lock')")" "n"; then
     disable_reg="true"
   fi
 
@@ -2099,15 +2144,11 @@ setup_web_server_interactive() {
     web_service_start
   fi
 
-  local display_host="${WEB_PUBLIC_HOST:-<你的VPS公网IP>}"
+  local display_host="${WEB_PUBLIC_HOST:-<SERVER_IP>}"
   printf '\n%s------------------------------------------------------------%s\n' "$C_GREEN" "$C_RESET"
-  printf '%sET-Web 私有面板配置完成！%s\n' "$C_BOLD" "$C_RESET"
-  printf '  1) 请确保防火墙/安全组放行: TCP %s 端口 与 %s %s 端口\n' "$WEB_API_PORT" "$WEB_CFG_PROTO" "$WEB_CFG_PORT"
-  printf '  2) 浏览器打开面板注册账号 : http://%s:%s\n' "$display_host" "$WEB_API_PORT"
-  printf '  3) 注册完你的账号后，可执行以下命令锁定注册防他人蹭用:\n'
-  printf '     sudo et web lock\n'
-  printf '  4) 在其余 Linux / Mac 节点执行以下命令一键受管接入:\n'
-  printf '     sudo et join-web --server %s://%s:%s/<你的网页账号名>\n' "$WEB_CFG_PROTO" "$display_host" "$WEB_CFG_PORT"
+  printf '  Web UI  : http://%s:%s\n' "$display_host" "$WEB_API_PORT"
+  printf '  Lock    : sudo et web lock\n'
+  printf '  Enroll  : sudo et join-web --server "%s://%s:%s/<USERNAME>"\n' "$WEB_CFG_PROTO" "$display_host" "$WEB_CFG_PORT"
   printf '%s------------------------------------------------------------%s\n' "$C_GREEN" "$C_RESET"
 }
 
@@ -2118,24 +2159,24 @@ setup_web_server_cli() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --api-port)
-        [ "$#" -ge 2 ] || die "--api-port 需要参数"
-        validate_port "$2" || die "无效的 API 端口: $2"
+        [ "$#" -ge 2 ] || die "--api-port requires a value"
+        validate_port "$2" || die "Invalid API port: $2"
         WEB_API_PORT="$2"
         shift 2
         ;;
       --config-port)
-        [ "$#" -ge 2 ] || die "--config-port 需要参数"
-        validate_port "$2" || die "无效的配置端口: $2"
+        [ "$#" -ge 2 ] || die "--config-port requires a value"
+        validate_port "$2" || die "Invalid config port: $2"
         WEB_CFG_PORT="$2"
         shift 2
         ;;
       --protocol)
-        [ "$#" -ge 2 ] || die "--protocol 需要参数"
-        WEB_CFG_PROTO="$(validate_web_cfg_protocol "$2")" || die "无效的协议 (可选 udp/tcp/ws): $2"
+        [ "$#" -ge 2 ] || die "--protocol requires a value"
+        WEB_CFG_PROTO="$(validate_web_cfg_protocol "$2")" || die "Invalid protocol (udp/tcp/ws): $2"
         shift 2
         ;;
       --public-host)
-        [ "$#" -ge 2 ] || die "--public-host 需要参数"
+        [ "$#" -ge 2 ] || die "--public-host requires a value"
         WEB_PUBLIC_HOST="$2"
         shift 2
         ;;
@@ -2152,13 +2193,13 @@ setup_web_server_cli() {
         shift
         ;;
       *)
-        die "未知的 web setup 参数: $1"
+        die "Unknown web setup argument: $1"
         ;;
     esac
   done
 
   save_web_state
-  ok "ET-Web 配置已保存: ${WEB_ENV_FILE}"
+  ok "$(msg "ET-Web 配置已保存" "ET-Web configuration saved"): ${WEB_ENV_FILE}"
 
   if [ "$no_start" -eq 0 ] && [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
     web_service_start
@@ -2198,22 +2239,18 @@ manage_web_cli() {
       WEB_DISABLE_REG="true"
       save_web_state
       if is_web_service_running; then
-        web_service_stop
-        sleep 1
         web_service_start
       fi
-      ok "已锁定 ET-Web 新用户注册 (--disable-registration)"
+      ok "$(msg "已锁定 ET-Web 新用户注册 (--disable-registration)" "Locked ET-Web new user registration (--disable-registration)")"
       ;;
     unlock)
       load_web_state
       WEB_DISABLE_REG="false"
       save_web_state
       if is_web_service_running; then
-        web_service_stop
-        sleep 1
         web_service_start
       fi
-      ok "已开放 ET-Web 新用户注册"
+      ok "$(msg "已开放 ET-Web 新用户注册" "Unlocked ET-Web user registration")"
       ;;
     status)
       web_service_status
@@ -2222,17 +2259,17 @@ manage_web_cli() {
       web_service_logs "${1:-}"
       ;;
     *)
-      die "用法: et web [setup|start|stop|restart|status|lock|unlock|logs|remove]"
+      die "Usage: et web [setup|start|stop|restart|status|lock|unlock|logs|remove]"
       ;;
   esac
 }
 
 # ------------------------------------------------------------------------------
-# Legacy Script Migration Helper (et migrate)
+# Legacy Migration, Language Switcher, Inspection, Proxy & Uninstall
 # ------------------------------------------------------------------------------
 
 migrate_legacy_installation() {
-  printf '\n%s=== 旧版第三方脚本检测与平滑迁移清理 ===%s\n' "$C_BOLD" "$C_RESET"
+  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "旧版第三方脚本检测与平滑迁移清理" "Legacy Installation Audit & Cleanup")" "$C_RESET"
   mkdir -p "$CONF_DIR"
 
   local found_legacy=0
@@ -2247,11 +2284,11 @@ migrate_legacy_installation() {
       local backup_dest="${CONF_DIR}/legacy-imported.toml"
       cp -p "$candidate" "$backup_dest"
       chmod 0600 "$backup_dest" 2>/dev/null || true
-      ok "已备份旧配置文件 ${candidate} -> ${backup_dest}"
+      ok "$(msg "已备份旧配置文件" "Backed up legacy config") ${candidate} -> ${backup_dest}"
       if [ ! -f "$CONFIG_FILE" ]; then
         cp -p "$candidate" "$CONFIG_FILE"
         chmod 0600 "$CONFIG_FILE" 2>/dev/null || true
-        ok "已自动将旧配置迁移至标准路径: ${CONFIG_FILE}"
+        ok "$(msg "已迁移旧配置至标准路径" "Migrated config to"): ${CONFIG_FILE}"
       fi
     fi
   done
@@ -2259,7 +2296,7 @@ migrate_legacy_installation() {
   if [ -f "${SBIN_DIR}/easytier.sh" ]; then
     found_legacy=1
     rm -f "${SBIN_DIR}/easytier.sh"
-    ok "已移除旧版第三方脚本文件: ${SBIN_DIR}/easytier.sh"
+    ok "$(msg "已移除旧版第三方脚本" "Removed legacy script"): ${SBIN_DIR}/easytier.sh"
   fi
 
   if [ -f "${ET_ROOT_PREFIX}/Library/LaunchDaemons/com.easytier.core.plist" ] \
@@ -2276,37 +2313,73 @@ migrate_legacy_installation() {
       found_legacy=1
       ln -sfn "$MANAGER_INSTALL_PATH" "${BIN_DIR}/et"
       ln -sfn "$MANAGER_INSTALL_PATH" "${BIN_DIR}/ET"
-      ok "已将 et / ET 快捷命令重新指向官方净室版管理器"
+      ok "$(msg "已修复 et / ET 快捷链接指向" "Updated et / ET symlinks")"
     fi
   fi
 
   if [ "$found_legacy" -eq 0 ]; then
-    info "未检测到冲突的旧版脚本残留，当前环境已处于干净状态"
+    info "$(msg "未检测到冲突的旧版残留，环境干净" "No conflicting legacy installation detected")"
   else
-    ok "旧环境平滑清理完成！接下来可执行 'et join-web' 接入面板或 'et setup' 重新生成配置"
+    ok "$(msg "旧环境平滑清理完成" "Legacy cleanup completed")"
   fi
 }
 
-# ------------------------------------------------------------------------------
-# Network Inspection, Config Management, Proxy & Uninstall
-# ------------------------------------------------------------------------------
+configure_language() {
+  load_state
+  local req="${1:-}"
+  req="$(printf '%s' "$req" | tr '[:upper:]' '[:lower:]')"
+
+  case "$req" in
+    zh|cn|chinese)
+      SAVED_UI_LANG="zh"
+      refresh_ui_lang
+      save_state
+      ok "界面语言已切换为: 简体中文 (zh)"
+      ;;
+    en|english)
+      SAVED_UI_LANG="en"
+      refresh_ui_lang
+      save_state
+      ok "Interface language set to: English (en)"
+      ;;
+    auto)
+      SAVED_UI_LANG=""
+      refresh_ui_lang
+      save_state
+      ok "$(msg "已恢复自动识别系统语言 (当前: 中文)" "Restored automatic system language detection (current: English)")"
+      ;;
+    "")
+      if [ "$UI_LANG" = "zh" ]; then
+        SAVED_UI_LANG="en"
+      else
+        SAVED_UI_LANG="zh"
+      fi
+      refresh_ui_lang
+      save_state
+      ok "$(msg "界面语言已切换为: 简体中文" "Interface language switched to: English")"
+      ;;
+    *)
+      die "Usage: et lang [zh|en|auto]"
+      ;;
+  esac
+}
 
 run_cli_query() {
   local subcmd="$1"
-  [ -x "$CLI_BIN" ] || die "尚未安装 easytier-cli，请先执行 'et install'"
+  [ -x "$CLI_BIN" ] || die "$(msg "尚未安装 easytier-cli，请先执行 'et install'" "easytier-cli not installed; run 'et install' first")"
   "$CLI_BIN" "$subcmd"
 }
 
 inspect_network_all() {
   [ -x "$CLI_BIN" ] || {
-    warn "尚未安装 easytier-cli"
+    warn "$(msg "尚未安装 easytier-cli" "easytier-cli is not installed")"
     return 1
   }
-  printf '\n%s--- 本机节点信息 (node) ---%s\n' "$C_BOLD" "$C_RESET"
-  "$CLI_BIN" node || warn "无法连接本机 EasyTier RPC，请确认节点服务已启动"
-  printf '\n%s--- 对等节点列表与隧道类型 (peer) ---%s\n' "$C_BOLD" "$C_RESET"
+  printf '\n%s--- %s (node) ---%s\n' "$C_BOLD" "$(msg "本机节点信息" "Local Node Info")" "$C_RESET"
+  "$CLI_BIN" node || warn "$(msg "无法连接本机 EasyTier RPC，请确认服务已启动" "Cannot connect to local EasyTier RPC; ensure node service is running")"
+  printf '\n%s--- %s (peer) ---%s\n' "$C_BOLD" "$(msg "对等节点与活跃隧道类型" "Connected Peers & Tunnels")" "$C_RESET"
   "$CLI_BIN" peer || true
-  printf '\n%s--- 路由表与子网代理 (route) ---%s\n' "$C_BOLD" "$C_RESET"
+  printf '\n%s--- %s (route) ---%s\n' "$C_BOLD" "$(msg "路由表与子网代理" "Routes & Subnet Proxies")" "$C_RESET"
   "$CLI_BIN" route || true
 }
 
@@ -2318,7 +2391,7 @@ manage_config() {
       ;;
     show)
       if [ ! -f "$CONFIG_FILE" ]; then
-        warn "本地 TOML 配置文件不存在: ${CONFIG_FILE}"
+        warn "$(msg "本地 TOML 配置文件不存在" "Local TOML config does not exist"): ${CONFIG_FILE}"
         return 1
       fi
       printf '%s# %s%s\n' "$C_DIM" "$CONFIG_FILE" "$C_RESET"
@@ -2337,12 +2410,12 @@ manage_config() {
       fi
       "$editor" "$CONFIG_FILE"
       chmod 0600 "$CONFIG_FILE" 2>/dev/null || true
-      if is_service_running && prompt_yes_no "配置已保存，是否立即重启节点服务使新配置生效？" "y"; then
+      if is_service_running && prompt_yes_no "$(msg "配置已保存，是否立即重启节点服务？" "Config saved. Restart node service now?")" "y"; then
         service_restart
       fi
       ;;
     *)
-      die "用法: et config [show|edit|path]"
+      die "Usage: et config [show|edit|path]"
       ;;
   esac
 }
@@ -2353,28 +2426,27 @@ configure_proxy() {
   if [ "$arg" = "--clear" ]; then
     GH_PROXY=""
     save_state
-    ok "已清除 GitHub 加速代理配置（恢复官方直连）"
+    ok "$(msg "已清除 GitHub 加速代理（恢复直连）" "Cleared GitHub mirror (direct connection restored)")"
     return 0
   elif [ -n "$arg" ]; then
     GH_PROXY="${arg%/}"
     save_state
-    ok "GitHub 加速代理已设置为: ${GH_PROXY}"
+    ok "$(msg "GitHub 加速代理已设置为" "GitHub mirror set to"): ${GH_PROXY}"
     return 0
   fi
 
-  printf '\n%s=== GitHub 下载加速代理设置 ===%s\n' "$C_BOLD" "$C_RESET"
-  printf '当前代理前缀: %s\n' "${GH_PROXY:-未设置 (直连 GitHub)}"
-  printf '示例格式: https://ghfast.top  (输入 none 清除代理并恢复直连)\n\n'
+  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "GitHub 下载加速代理设置" "GitHub Download Mirror Settings")" "$C_RESET"
+  printf '%s: %s\n' "$(msg "当前代理前缀" "Current prefix")" "${GH_PROXY:-$(msg "未设置 (官方直连)" "Not set (direct)")}"
   local new_proxy
-  new_proxy="$(prompt_line "请输入代理 URL 前缀" "${GH_PROXY:-}")"
+  new_proxy="$(prompt_line "$(msg "输入代理前缀 (如 https://ghfast.top，输入 none 清除)" "Enter mirror prefix (e.g. https://ghfast.top, or 'none' to clear)")" "${GH_PROXY:-}")"
   if [ "$new_proxy" = "none" ] || [ -z "$new_proxy" ]; then
     GH_PROXY=""
     save_state
-    ok "已恢复直连 GitHub"
+    ok "$(msg "已恢复官方直连" "Restored direct GitHub connection")"
   else
     GH_PROXY="${new_proxy%/}"
     save_state
-    ok "已保存代理前缀: ${GH_PROXY}"
+    ok "$(msg "已保存代理前缀" "Saved mirror prefix"): ${GH_PROXY}"
   fi
 }
 
@@ -2386,15 +2458,15 @@ self_update_manager() {
   local tmp_script
   tmp_script="$(mktemp "${TMPDIR:-/tmp}/et-manager.XXXXXX")"
 
-  info "正在从仓库拉取最新管理脚本: ${url}"
+  info "$(msg "正在拉取最新管理脚本" "Fetching latest manager script"): ${url}"
   if ! http_get_file "$url" "$tmp_script"; then
     rm -f "$tmp_script"
-    die "下载最新管理脚本失败"
+    die "$(msg "下载最新管理脚本失败" "Failed to download latest manager script")"
   fi
 
   if [ ! -s "$tmp_script" ] || ! bash -n "$tmp_script" 2>/dev/null; then
     rm -f "$tmp_script"
-    die "下载的脚本校验未通过，已中止更新"
+    die "$(msg "脚本语法校验未通过，已中止更新" "Downloaded script failed syntax validation; aborted")"
   fi
 
   mkdir -p "$SBIN_DIR" "$BIN_DIR"
@@ -2403,22 +2475,23 @@ self_update_manager() {
   ln -sfn "$MANAGER_INSTALL_PATH" "${BIN_DIR}/ET"
   rm -f "$tmp_script"
 
-  ok "et 管理脚本已更新至最新版本"
+  ok "$(msg "et 管理脚本已更新至最新版本" "et manager updated to the latest version")"
 }
 
 uninstall_all() {
   local skip_confirm="${1:-}"
   if [ "$skip_confirm" != "--yes" ] && [ "$skip_confirm" != "-y" ]; then
-    if ! prompt_yes_no "确认彻底卸载本机 EasyTier 节点、ET-Web 服务、配置文件与 et 快捷命令吗？" "n"; then
-      info "已取消卸载"
+    if ! prompt_yes_no "$(msg "确认彻底卸载 EasyTier 节点、ET-Web 服务、配置与 et 快捷命令吗？" "Completely uninstall EasyTier node, ET-Web service, configs, and 'et' command?")" "n"; then
+      info "$(msg "已取消卸载" "Uninstall cancelled")"
       return 0
     fi
   fi
 
-  info "正在停止并移除系统服务..."
+  info "$(msg "正在停止并移除系统服务..." "Stopping and removing system services...")"
   service_stop || true
   service_disable || true
   web_service_disable || true
+  cleanup_conflicting_legacy_daemons || true
 
   rm -f \
     "$SYSTEMD_CORE_UNIT" "$OPENRC_CORE_INIT" "$LAUNCHD_CORE_PLIST" \
@@ -2427,7 +2500,7 @@ uninstall_all() {
     systemctl daemon-reload 2>/dev/null || true
   fi
 
-  info "正在清理程序文件与配置目录..."
+  info "$(msg "正在清理程序与配置目录..." "Removing binaries and configuration directories...")"
   rm -rf "$INSTALL_DIR" "$CONF_DIR" "$LOG_DIR"
   rm -f \
     "${BIN_DIR}/easytier-core" \
@@ -2438,26 +2511,26 @@ uninstall_all() {
     "$MANAGER_INSTALL_PATH" \
     "${SBIN_DIR}/easytier.sh"
 
-  ok "EasyTier 与 et 管理工具已彻底卸载干净"
+  ok "$(msg "EasyTier 与 et 管理工具已彻底卸载干净" "EasyTier and 'et' manager completely uninstalled")"
 }
 
 # ------------------------------------------------------------------------------
-# Interactive TUI Menus
+# Interactive TUI Menus (Bilingual zh / en)
 # ------------------------------------------------------------------------------
 
 service_submenu() {
   while true; do
-    printf '\n%s=== 节点服务管理子菜单 (easytier) ===%s\n' "$C_BOLD" "$C_RESET"
-    printf '  1) 启动节点服务 (start)\n'
-    printf '  2) 停止节点服务 (stop)\n'
-    printf '  3) 重启节点服务 (restart)\n'
-    printf '  4) 查看详细状态 (status)\n'
-    printf '  5) 设置开机自启 (enable)\n'
-    printf '  6) 取消开机自启 (disable)\n'
-    printf '  7) 查看节点运行日志 (logs)\n'
-    printf '  0) 返回主菜单\n'
+    printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "节点服务管理子菜单 (easytier)" "Node Service Control (easytier)")" "$C_RESET"
+    printf '  1) %s\n' "$(msg "启动节点服务 (start)" "Start service")"
+    printf '  2) %s\n' "$(msg "停止节点服务 (stop)" "Stop service")"
+    printf '  3) %s\n' "$(msg "重启节点服务 (restart)" "Restart service")"
+    printf '  4) %s\n' "$(msg "查看详细状态 (status)" "Service status")"
+    printf '  5) %s\n' "$(msg "开启开机自启 (enable)" "Enable autostart on boot")"
+    printf '  6) %s\n' "$(msg "取消开机自启 (disable)" "Disable autostart")"
+    printf '  7) %s\n' "$(msg "查看节点日志 (logs)" "View service logs")"
+    printf '  0) %s\n' "$(msg "返回主菜单" "Back to main menu")"
     local sub_choice
-    sub_choice="$(prompt_line "请选择操作" "0")"
+    sub_choice="$(prompt_line "$(msg "请选择操作" "Select action")" "0")"
     case "$sub_choice" in
       1) service_start ;;
       2) service_stop ;;
@@ -2467,7 +2540,7 @@ service_submenu() {
       6) service_disable ;;
       7) service_logs "" || true ;;
       0) break ;;
-      *) warn "无效选项: $sub_choice" ;;
+      *) warn "$(msg "无效选项" "Invalid option"): $sub_choice" ;;
     esac
   done
 }
@@ -2477,26 +2550,26 @@ web_submenu() {
     load_web_state
     local web_badge
     if is_web_service_running; then
-      web_badge="${C_GREEN}运行中 (HTTP :${WEB_API_PORT} / ${WEB_CFG_PROTO} :${WEB_CFG_PORT})${C_RESET}"
+      web_badge="${C_GREEN}$(msg "运行中" "Running") (HTTP :${WEB_API_PORT} / ${WEB_CFG_PROTO} :${WEB_CFG_PORT})${C_RESET}"
     else
-      web_badge="${C_DIM}未运行${C_RESET}"
+      web_badge="${C_DIM}$(msg "未运行" "Stopped")${C_RESET}"
     fi
 
-    printf '\n%s=== 自建 ET-Web 私有总控面板管理 ===%s\n' "$C_BOLD" "$C_RESET"
-    printf '  当前状态: %s  |  锁定注册: %s\n' "$web_badge" "$WEB_DISABLE_REG"
+    printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "自建 ET-Web 私有总控面板管理" "Self-Hosted ET-Web Console Management")" "$C_RESET"
+    printf '  %s: %s  |  %s: %s\n' "$(msg "当前状态" "Status")" "$web_badge" "$(msg "禁止注册" "Lock Reg")" "$WEB_DISABLE_REG"
     printf '%s------------------------------------------------------------%s\n' "$C_CYAN" "$C_RESET"
-    printf '  1) 部署 / 修改私有 ET-Web 面板配置并启动\n'
-    printf '  2) 启动面板服务 (start)\n'
-    printf '  3) 停止面板服务 (stop)\n'
-    printf '  4) 重启面板服务 (restart)\n'
-    printf '  5) 锁定新用户注册 (lock - 注册完管理员后推荐开启)\n'
-    printf '  6) 开放新用户注册 (unlock)\n'
-    printf '  7) 查看面板服务状态与数据库路径\n'
-    printf '  8) 查看面板日志\n'
-    printf '  9) 移除面板后台服务 (保留数据库)\n'
-    printf '  0) 返回主菜单\n'
+    printf '  1) %s\n' "$(msg "部署 / 修改私有 ET-Web 面板配置并启动" "Configure & start self-hosted ET-Web console")"
+    printf '  2) %s\n' "$(msg "启动面板服务 (start)" "Start ET-Web service")"
+    printf '  3) %s\n' "$(msg "停止面板服务 (stop)" "Stop ET-Web service")"
+    printf '  4) %s\n' "$(msg "重启面板服务 (restart)" "Restart ET-Web service")"
+    printf '  5) %s\n' "$(msg "锁定新用户注册 (lock - 注册完管理员后推荐开启)" "Lock new user registration (recommended after setup)")"
+    printf '  6) %s\n' "$(msg "开放新用户注册 (unlock)" "Unlock new user registration")"
+    printf '  7) %s\n' "$(msg "查看面板服务状态与数据库路径" "View ET-Web status & SQLite DB path")"
+    printf '  8) %s\n' "$(msg "查看面板日志" "View ET-Web logs")"
+    printf '  9) %s\n' "$(msg "移除面板后台服务 (保留数据库)" "Remove ET-Web service (keep database)")"
+    printf '  0) %s\n' "$(msg "返回主菜单" "Back to main menu")"
     local w_choice
-    w_choice="$(prompt_line "请选择操作" "0")"
+    w_choice="$(prompt_line "$(msg "请选择操作" "Select action")" "0")"
     case "$w_choice" in
       1) setup_web_server_interactive; pause_enter ;;
       2) web_service_start ;;
@@ -2508,7 +2581,7 @@ web_submenu() {
       8) web_service_logs "" || true; pause_enter ;;
       9) web_service_disable ;;
       0) break ;;
-      *) warn "无效选项: $w_choice" ;;
+      *) warn "$(msg "无效选项" "Invalid option"): $w_choice" ;;
     esac
   done
 }
@@ -2521,39 +2594,39 @@ render_dashboard_header() {
   ver="$(get_installed_version)"
 
   if [ "$NODE_MODE" = "web" ]; then
-    net_desc="ET-Web 受管 (${WEB_CONFIG_SERVER:-未设置})"
+    net_desc="ET-Web (${WEB_CONFIG_SERVER:-$(msg "未设置" "unset")})"
   else
     local net_name
     net_name="$(read_config_field "network_name")"
-    net_desc="本地多隧道 TOML (${net_name:-未配置})"
+    net_desc="TOML (${net_name:-$(msg "未配置" "unconfigured")})"
   fi
 
   if is_service_running; then
-    run_badge="${C_GREEN}运行中${C_RESET}"
+    run_badge="${C_GREEN}$(msg "运行中" "Running")${C_RESET}"
   else
-    run_badge="${C_YELLOW}未运行${C_RESET}"
+    run_badge="${C_YELLOW}$(msg "未运行" "Stopped")${C_RESET}"
   fi
 
   if is_service_enabled; then
-    boot_badge="${C_GREEN}已自启${C_RESET}"
+    boot_badge="${C_GREEN}$(msg "已自启" "Autostart")${C_RESET}"
   else
-    boot_badge="${C_DIM}未自启${C_RESET}"
+    boot_badge="${C_DIM}$(msg "未自启" "Manual")${C_RESET}"
   fi
 
   if is_web_service_running; then
-    web_badge="${C_GREEN}运行中 (HTTP:${WEB_API_PORT} / ${WEB_CFG_PROTO}:${WEB_CFG_PORT})${C_RESET}"
+    web_badge="${C_GREEN}$(msg "运行中" "Running") (HTTP:${WEB_API_PORT} / ${WEB_CFG_PROTO}:${WEB_CFG_PORT})${C_RESET}"
   else
-    web_badge="${C_DIM}未启用 (客户端无需开启)${C_RESET}"
+    web_badge="${C_DIM}$(msg "未启用" "Inactive")${C_RESET}"
   fi
 
   printf '\n%s============================================================%s\n' "$C_CYAN" "$C_RESET"
-  printf '  %sEasyTier 全栈管理控制台 (et v%s)%s\n' "$C_BOLD" "$MANAGER_VERSION" "$C_RESET"
-  printf '  仓库: https://github.com/%s/%s\n' "$REPO_OWNER" "$REPO_NAME"
+  printf '  %s%s (et v%s)%s\n' "$C_BOLD" "$(msg "EasyTier 全栈管理控制台" "EasyTier Fleet & Node Manager")" "$MANAGER_VERSION" "$C_RESET"
+  printf '  Repo: https://github.com/%s/%s\n' "$REPO_OWNER" "$REPO_NAME"
   printf '%s------------------------------------------------------------%s\n' "$C_CYAN" "$C_RESET"
-  printf '  系统平台 : %s / %s (%s)\n' "$OS_TYPE" "$(detect_arch)" "$init_sys"
-  printf '  组件版本 : %s\n' "$ver"
-  printf '  节点服务 : %s (%s) | %s\n' "$run_badge" "$boot_badge" "$net_desc"
-  printf '  Web 面板 : %s\n' "$web_badge"
+  printf '  %-10s : %s / %s (%s) [Lang: %s]\n' "$(msg "系统平台" "Platform")" "$OS_TYPE" "$(detect_arch)" "$init_sys" "$UI_LANG"
+  printf '  %-10s : %s\n' "$(msg "核心版本" "Version")" "$ver"
+  printf '  %-10s : %s (%s) | %s\n' "$(msg "节点服务" "Node Svc")" "$run_badge" "$boot_badge" "$net_desc"
+  printf '  %-10s : %s\n' "$(msg "Web 面板" "ET-Web")" "$web_badge"
   printf '%s============================================================%s\n' "$C_CYAN" "$C_RESET"
 }
 
@@ -2561,23 +2634,22 @@ interactive_menu() {
   ensure_root menu
   while true; do
     render_dashboard_header
-    cat <<'EOF'
-  1) 安装 / 更新 EasyTier 官方核心与 Web 组件
-  2) 向导配置组网 [本地多隧道模式: TCP/UDP/WS/WSS/WG 双栈]
-  3) 接入 ET-Web 面板 [受管客户端模式: 适合多机器集中管理]
-  4) 自建 ET-Web 私有总控面板管理 [主力公网 VPS 专用]
-  5) 节点服务控制 (启动 / 停止 / 重启 / 自启 / 日志)
-  6) 查看实时组网状态 (本机信息 / 对端隧道协议 / 路由表)
-  7) 查看或手动编辑本地 config.toml
-  8) 旧版脚本环境检测与平滑迁移清理
-  9) 设置 GitHub 下载加速代理
- 10) 更新 et 管理脚本自身
- 11) 彻底卸载 EasyTier
-  0) 退出
-EOF
+    printf '  1) %s\n' "$(msg "安装 / 更新 EasyTier 官方核心与 Web 组件" "Install / Upgrade Official EasyTier Core & Web")"
+    printf '  2) %s\n' "$(msg "向导配置组网 [本地多隧道模式: TCP/UDP/WS/WSS/WG 双栈]" "Setup Network Wizard [Local Multi-Tunnel TOML]")"
+    printf '  3) %s\n' "$(msg "接入 ET-Web 面板 [受管客户端模式: 多机集中管理]" "Join ET-Web Console [Managed Client Mode]")"
+    printf '  4) %s\n' "$(msg "自建 ET-Web 私有总控面板管理 [主力公网 VPS 专用]" "Self-Hosted ET-Web Server Management [Hub VPS]")"
+    printf '  5) %s\n' "$(msg "节点服务控制 (启动 / 停止 / 重启 / 自启 / 日志)" "Node Service Control (Start / Stop / Restart / Logs)")"
+    printf '  6) %s\n' "$(msg "查看实时组网状态 (本机信息 / 对端隧道 / 路由表)" "Inspect Live Mesh Status (Node / Peers / Routes)")"
+    printf '  7) %s\n' "$(msg "查看或手动编辑本地 config.toml" "View or Edit Local config.toml")"
+    printf '  8) %s\n' "$(msg "旧版脚本环境检测与平滑迁移清理" "Legacy Script Audit & Clean Migration")"
+    printf '  9) %s\n' "$(msg "设置 GitHub 下载加速代理" "Configure GitHub Download Mirror")"
+    printf ' 10) %s\n' "$(msg "更新 et 管理脚本自身" "Self-Update 'et' Manager Script")"
+    printf ' 11) %s\n' "$(msg "切换语言 / Switch Language (中文 <-> English)" "Switch Language / 切换语言 (English <-> 中文)")"
+    printf ' 12) %s\n' "$(msg "彻底卸载 EasyTier" "Complete Uninstall")"
+    printf '  0) %s\n' "$(msg "退出" "Exit")"
     printf '%s------------------------------------------------------------%s\n' "$C_CYAN" "$C_RESET"
     local choice
-    choice="$(prompt_line "请输入编号 [0-11]" "")"
+    choice="$(prompt_line "$(msg "请输入编号 [0-12]" "Select option [0-12]")" "")"
     case "$choice" in
       1)
         install_easytier_core ""
@@ -2602,7 +2674,7 @@ EOF
         pause_enter
         ;;
       7)
-        if prompt_yes_no "是否使用编辑器修改 config.toml？(选 n 则仅预览内容)" "n"; then
+        if prompt_yes_no "$(msg "是否使用编辑器修改 config.toml？(选 n 则仅预览内容)" "Open config.toml in editor? (Choose n to preview only)")" "n"; then
           manage_config edit || true
         else
           manage_config show || true
@@ -2621,7 +2693,10 @@ EOF
         self_update_manager
         pause_enter
         ;;
-      11)
+      11|l|L)
+        configure_language ""
+        ;;
+      12)
         uninstall_all ""
         exit 0
         ;;
@@ -2629,7 +2704,7 @@ EOF
         exit 0
         ;;
       *)
-        warn "请输入 0 到 11 之间的有效编号"
+        warn "$(msg "请输入 0 到 12 之间的有效编号" "Please enter a valid number between 0 and 12")"
         ;;
     esac
   done
@@ -2640,58 +2715,90 @@ EOF
 # ------------------------------------------------------------------------------
 
 print_help() {
-  cat <<EOF
+  if [ "$UI_LANG" = "zh" ]; then
+    cat <<EOF
 EasyTier Manager (et) v${MANAGER_VERSION}
 全协议双栈组网 (TCP/UDP/WS/WSS/WG) 与私有 ET-Web 集群管理工具 (Linux & macOS)
 
 用法:
   et                              启动交互式全栈管理控制台
   et install [--version vX.Y.Z]   安装或升级官方 core / cli / web-embed 组件（含 SHA-256 校验）
-
-  [模式 A: 本地多隧道 TOML 配置]
-  et setup                        启动交互式多隧道配置向导并自动启动服务
-  et setup --name <NET> --secret <SEC> [选项]
-      --dhcp                      启用自动 DHCP 分配虚拟 IP（默认）
-      --ipv4 <IP/CIDR>            指定静态虚拟 IPv4（如 192.168.240.10/24）
-      --no-ipv4 | --relay-only    不分配虚拟 IPv4（纯中继 / SOCKS5 服务端模式）
-      --ipv6 | --no-ipv6          开启（默认）或关闭 IPv6 全协议双栈监听 ([::])
-      --protocol <PROTO>          默认优先隧道: udp（默认）, tcp, ws, wss, wg, quic
-      --socks5 <PORT|URI>         启用内置 SOCKS5 代理（如 7890 或 socks5://0.0.0.0:7890）
-      --port <PORT>               主监听起始端口（默认 11010，自动分配 WS=+1, WSS=+2）
-      --wg-port <PORT>            WireGuard (wg://) 隧道端口（默认 主端口+3 即 11013，可设 11011 兼容旧节点）
-      --hostname <NAME>           指定节点主机名
-      --peer <URI>                添加对端（支持 wss://, wg://, udp://[IPv6]:11010 等，可多次指定）
-      --subnet <CIDR>             添加子网代理（可多次指定，如 192.168.1.0/24）
-      --private-mode              启用私有组网模式
-      --latency-first             启用延迟优先智能选路
-      --accept-dns                启用 Magic DNS
-      --no-start                  仅生成配置文件，不立即启动服务
-
-  [模式 B: ET-Web 远程集中管控]
-  et join-web                     交互式接入自建或官方 ET-Web 控制台
+  et setup [选项]                 生成本地多隧道 config.toml 并启动服务
+      --name <NET> --secret <SEC> 指定网络名称与密钥（非交互模式必填）
+      --dhcp | --ipv4 <IP/CIDR> | --no-ipv4
+      --ipv6 | --no-ipv6          开启（默认）或关闭 IPv6 全协议双栈监听
+      --protocol <PROTO>          默认优先隧道: udp, tcp, ws, wss, wg, quic
+      --socks5 <PORT|URI>         开启内置 SOCKS5 代理（如 7890）
+      --port <PORT>               主监听起始端口（默认 11010）
+      --wg-port <PORT>            WireGuard (wg://) 端口（默认 11013）
+      --hostname <NAME>           节点主机名
+      --peer <URI>                对端地址（可多次指定）
+      --subnet <CIDR>             子网代理 CIDR（可多次指定）
+      --private-mode | --latency-first | --accept-dns | --no-start
   et join-web --server <URI> [--hostname <NAME>] [--no-start]
-                                  一键受管接入（如 --server udp://1.2.3.4:22020/admin）
+                                  一键接入自建或官方 ET-Web 集中管理面板
   et web [setup|start|stop|restart|status|lock|unlock|logs|remove]
-                                  部署与管理自建私有 easytier-web-embed 总控面板
-      et web setup [--api-port 11211] [--config-port 22020] [--protocol udp|tcp|ws]
-                   [--public-host <IP/DOMAIN>] [--disable-registration] [--no-start]
-
-  [通用运维与排障]
-  et start | stop | restart       启动 / 停止 / 重启本机节点服务
-  et enable | disable             开启 / 取消节点服务开机自启
-  et status                       查看节点服务状态
-  et peers | routes | node        查看对等节点与活跃隧道协议 (WSS/WG/UDP6 等) / 路由表 / 本机信息
-  et config [show|edit|path]      查看 / 编辑 / 输出本地 config.toml 路径
-  et logs [-f]                    查看节点运行日志（-f 实时追踪）
-  et migrate                      检测并平滑迁移/清理旧版第三方脚本残留
+                                  部署与管理自建私有 easytier-web-embed 总控台
+  et start | stop | restart       启动 / 停止 / 重启节点服务
+  et enable | disable | status    开启自启 / 取消自启 / 查看状态
+  et peers | routes | node        查看对等节点与隧道 / 路由表 / 本机信息
+  et config [show|edit|path]      查看 / 编辑 / 输出配置文件路径
+  et logs [-f]                    查看运行日志
+  et migrate                      检测并平滑迁移旧版脚本残留
   et proxy [<URL>|--clear]        设置或清除 GitHub 下载加速镜像
+  et lang [zh|en|auto]            切换中文 / 英文界面或恢复自动识别
   et self-update                  在线更新 et 管理脚本自身
-  et uninstall [--yes]            彻底卸载本机所有 EasyTier 服务、配置与快捷命令
+  et uninstall [--yes]            彻底卸载所有组件与配置
   et version | help               查看版本或帮助信息
 EOF
+  else
+    cat <<EOF
+EasyTier Manager (et) v${MANAGER_VERSION}
+Full Dual-Stack Multi-Tunnel (TCP/UDP/WS/WSS/WG) & Self-Hosted ET-Web Manager
+
+Usage:
+  et                              Launch interactive management console
+  et install [--version vX.Y.Z]   Install/upgrade official core, cli & web-embed (SHA-256 verified)
+  et setup [options]              Configure local multi-tunnel config.toml & start service
+      --name <NET> --secret <SEC> Network name and secret (required in CLI mode)
+      --dhcp | --ipv4 <IP/CIDR> | --no-ipv4
+      --ipv6 | --no-ipv6          Enable (default) or disable IPv6 dual-stack listeners
+      --protocol <PROTO>          Default protocol: udp, tcp, ws, wss, wg, quic
+      --socks5 <PORT|URI>         Enable built-in SOCKS5 proxy (e.g. 7890)
+      --port <PORT>               Base listen port (default 11010)
+      --wg-port <PORT>            WireGuard (wg://) port (default 11013)
+      --hostname <NAME>           Custom node hostname
+      --peer <URI>                Add peer URI (repeatable, e.g. wss://host:11012)
+      --subnet <CIDR>             Add subnet proxy CIDR (repeatable)
+      --private-mode | --latency-first | --accept-dns | --no-start
+  et join-web --server <URI> [--hostname <NAME>] [--no-start]
+                                  Enroll node into self-hosted or official ET-Web console
+  et web [setup|start|stop|restart|status|lock|unlock|logs|remove]
+                                  Deploy & manage self-hosted easytier-web-embed server
+  et start | stop | restart       Start / stop / restart node service
+  et enable | disable | status    Enable autostart / disable / check status
+  et peers | routes | node        Inspect peers & active tunnels / routes / local node
+  et config [show|edit|path]      Show / edit / print local config.toml path
+  et logs [-f]                    View node logs (-f to follow)
+  et migrate                      Audit & clean up legacy third-party installations
+  et proxy [<URL>|--clear]        Set or clear GitHub download mirror prefix
+  et lang [zh|en|auto]            Switch UI language (Chinese / English / Auto)
+  et self-update                  Update 'et' manager script from GitHub
+  et uninstall [--yes]            Completely uninstall services, binaries, and configs
+  et version | help               Show version or help message
+EOF
+  fi
 }
 
 main() {
+  # Support global --lang <zh|en> prefix flag
+  if [ "${1:-}" = "--lang" ]; then
+    [ "$#" -ge 2 ] || die "--lang requires zh or en"
+    ET_LANG="$2"
+    refresh_ui_lang
+    shift 2
+  fi
+
   local cmd="${1:-menu}"
   if [ "$#" -gt 0 ]; then
     shift
@@ -2707,18 +2814,18 @@ main() {
       while [ "$#" -gt 0 ]; do
         case "$1" in
           --version|-v)
-            [ "$#" -ge 2 ] || die "--version 需要版本号参数"
+            [ "$#" -ge 2 ] || die "--version requires a value"
             req_ver="$2"
             shift 2
             ;;
           --proxy)
-            [ "$#" -ge 2 ] || die "--proxy 需要 URL 参数"
+            [ "$#" -ge 2 ] || die "--proxy requires a URL"
             GH_PROXY="$2"
             save_state
             shift 2
             ;;
           *)
-            die "未知参数: $1"
+            die "Unknown argument: $1"
             ;;
         esac
       done
@@ -2747,6 +2854,10 @@ main() {
     migrate)
       ensure_root migrate
       migrate_legacy_installation
+      ;;
+    lang|language)
+      ensure_root lang "$@"
+      configure_language "${1:-}"
       ;;
     start)
       ensure_root start
@@ -2810,7 +2921,7 @@ main() {
         web-systemd) render_web_systemd_unit ;;
         web-openrc)  render_web_openrc_script ;;
         web-launchd) render_web_launchd_plist ;;
-        *)           die "用法: et render-service <systemd|openrc|launchd|web-systemd|web-openrc|web-launchd>" ;;
+        *)           die "Usage: et render-service <systemd|openrc|launchd|web-systemd|web-openrc|web-launchd>" ;;
       esac
       ;;
     resolve-asset)
@@ -2818,11 +2929,11 @@ main() {
       printf '\n'
       ;;
     verify-checksum)
-      [ "$#" -eq 3 ] || die "用法: et verify-checksum <archive> <asset_name> <sums_file>"
+      [ "$#" -eq 3 ] || die "Usage: et verify-checksum <archive> <asset_name> <sums_file>"
       verify_asset_checksum "$1" "$2" "$3"
       ;;
     version|-v|--version)
-      printf 'easytier-manager  : v%s\n' "$MANAGER_VERSION"
+      printf 'easytier-manager  : v%s (lang=%s)\n' "$MANAGER_VERSION" "$UI_LANG"
       printf 'easytier-core     : %s\n' "$(get_installed_version)"
       if [ -x "$WEB_EMBED_BIN" ]; then
         printf 'easytier-web-embed: installed\n'
@@ -2834,7 +2945,7 @@ main() {
       print_help
       ;;
     *)
-      err "未知子命令: ${cmd}"
+      err "$(msg "未知子命令" "Unknown command"): ${cmd}"
       print_help
       exit 1
       ;;
