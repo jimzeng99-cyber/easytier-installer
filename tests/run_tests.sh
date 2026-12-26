@@ -82,13 +82,13 @@ ET_CMD="${ROOT_A}/usr/local/bin/et"
 
 VER_EN="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="en_US.UTF-8" LANG="en_US.UTF-8" "$ET_CMD" version)"
 case "$VER_EN" in
-  *"easytier-manager  : v2.0.2 (lang=en)"*) ;;
+  *"easytier-manager  : v2.1.0 (lang=en)"*) ;;
   *) fail "Unexpected English auto-detect output: ${VER_EN}" ;;
 esac
 
 VER_ZH="$(ET_ROOT_PREFIX="$ROOT_A" LC_ALL="zh_CN.UTF-8" LANG="zh_CN.UTF-8" "$ET_CMD" version)"
 case "$VER_ZH" in
-  *"easytier-manager  : v2.0.2 (lang=zh)"*) ;;
+  *"easytier-manager  : v2.1.0 (lang=zh)"*) ;;
   *) fail "Unexpected Chinese auto-detect output: ${VER_ZH}" ;;
 esac
 
@@ -292,24 +292,52 @@ if command -v plutil >/dev/null 2>&1; then
 fi
 pass "Self-hosted ET-Web server setup, registration lock, and service definitions verified"
 
-# 11. Legacy script migration helper (et migrate)
+# 11. Mesh-only dual-stack SOCKS5 (et socks5) service rendering
+MOCK_MS="${SANDBOX}/mock-microsocks"
+printf '#!/bin/sh\nexit 0\n' > "$MOCK_MS"
+chmod +x "$MOCK_MS"
+
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" socks5 \
+  --bind "192.168.240.200" \
+  --port "7890" \
+  --prefer-ipv6 \
+  --no-start >/dev/null
+
+S5_SYS="${SANDBOX}/et-socks5.service"
+S5_OPENRC="${SANDBOX}/et-socks5.openrc"
+S5_PLIST="${SANDBOX}/io.easytier.socks5.plist"
+
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" render-service socks5-systemd > "$S5_SYS"
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" render-service socks5-openrc > "$S5_OPENRC"
+ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_MICROSOCKS_BIN="$MOCK_MS" "$ET_CMD" render-service socks5-launchd > "$S5_PLIST"
+
+assert_contains "$S5_SYS" "-i 192.168.240.200 -p 7890" "socks5 systemd VIP bind"
+assert_contains "$S5_OPENRC" 'command_args="-i 192.168.240.200 -p 7890"' "socks5 openrc VIP bind"
+if command -v plutil >/dev/null 2>&1; then
+  plutil -lint "$S5_PLIST" >/dev/null || fail "socks5-launchd plist failed plutil -lint"
+fi
+pass "Mesh-only dual-stack SOCKS5 (et socks5) VIP binding and service definitions verified"
+
+# 12. Legacy script migration helper (et migrate)
 ROOT_C="${SANDBOX}/root_c"
 ET_ROOT_PREFIX="$ROOT_C" bash "${PROJECT_ROOT}/install.sh" --no-menu >/dev/null
-mkdir -p "${ROOT_C}/opt/easytier/config" "${ROOT_C}/Library/LaunchDaemons"
+mkdir -p "${ROOT_C}/opt/easytier/config" "${ROOT_C}/Library/LaunchDaemons" "${ROOT_C}/etc/systemd/system/easytier.service.d"
 printf 'network_name = "legacy"\n' > "${ROOT_C}/opt/easytier/config/config.toml"
 printf '#!/bin/sh\n' > "${ROOT_C}/usr/local/sbin/easytier.sh"
 printf '<plist/>\n' > "${ROOT_C}/Library/LaunchDaemons/com.easytier.core.plist"
+printf '[Service]\n' > "${ROOT_C}/etc/systemd/system/easytier.service.d/web-console.conf"
 
 ET_ROOT_PREFIX="$ROOT_C" ET_OS_OVERRIDE=linux ET_INIT_OVERRIDE=none "${ROOT_C}/usr/local/bin/et" migrate >/dev/null
 [ -f "${ROOT_C}/etc/easytier/legacy-imported.toml" ] || fail "Legacy config backup missing"
 [ ! -f "${ROOT_C}/usr/local/sbin/easytier.sh" ] || fail "Legacy easytier.sh was not cleaned"
 [ ! -f "${ROOT_C}/Library/LaunchDaemons/com.easytier.core.plist" ] || fail "Legacy com.easytier.core.plist was not cleaned"
-pass "Legacy migration helper (et migrate) backs up old TOML and cleans legacy script/plist"
+[ ! -d "${ROOT_C}/etc/systemd/system/easytier.service.d" ] || fail "Legacy easytier.service.d was not cleaned"
+pass "Legacy migration helper (et migrate) backs up old TOML and cleans legacy script/plist/drop-in"
 
-# 12. Uninstall cleanup in isolated root prefix
+# 13. Uninstall cleanup in isolated root prefix
 ET_ROOT_PREFIX="$ROOT_A" ET_OS_OVERRIDE=linux ET_INIT_OVERRIDE=none "$ET_CMD" uninstall --yes >/dev/null
 [ ! -e "${ROOT_A}/usr/local/bin/et" ] || fail "et shortcut still exists after uninstall"
 [ ! -e "${ROOT_A}/etc/easytier" ] || fail "config dir still exists after uninstall"
-pass "Uninstaller cleanly removes node service, ET-Web service, binaries, and configs"
+pass "Uninstaller cleanly removes node service, ET-Web service, SOCKS5 service, binaries, and configs"
 
 printf '\nAll %d test suites passed!\n' "$PASS_COUNT"

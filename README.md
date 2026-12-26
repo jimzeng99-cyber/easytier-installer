@@ -87,6 +87,19 @@ sudo et web setup \
   et join-web --server "tcp://et4.example.com:22020/your_username"
   ```
 
+### 3. Enable Safe Mesh-Only Dual-Stack SOCKS5 Exit (一键开启仅限内网的双栈 SOCKS5 代理)
+
+EasyTier's built-in `--socks5` binds to `0.0.0.0` (exposing an unauthenticated port on public VPSes) and only forwards IPv4 targets. Use `et socks5` on any Linux exit VPS to automatically bind a lightweight `microsocks` daemon **strictly to your private EasyTier virtual IPv4** (`192.168.x.x:7890`) — completely invisible to public port scanners while supporting full native **IPv4 + IPv6** outbound browsing and EasyTier `QUIC` acceleration:
+
+```bash
+# Auto-detects this node's EasyTier virtual IPv4, enables IPv6-first exit & autostart
+sudo et socks5
+
+# Or customize port / IPv4-first preference / turn off:
+sudo et socks5 --port 7890 --prefer-ipv6
+sudo et socks5 off
+```
+
 ---
 
 ## Standalone Multi-Tunnel Setup / 免面板本地多隧道示例
@@ -117,6 +130,7 @@ sudo et setup \
 | `et join-web --server <URI>` | Enroll node into ET-Web console / 一键接入 ET-Web 面板 |
 | `et setup [options]` | Generate multi-tunnel `config.toml` & start / 生成多隧道配置并启动 |
 | `et web [setup\|lock\|unlock\|status]` | Manage self-hosted ET-Web server (Linux/macOS) / 管理私有 ET-Web 面板 |
+| `et socks5 [on\|off\|status\|--port N]` | Mesh-only dual-stack (IPv4+IPv6) SOCKS5 exit / 仅限虚拟内网的安全双栈 SOCKS5 |
 | `et start` / `stop` / `restart` | Control background system service / 启停后台系统服务 |
 | `et status` | Show system service status / 查看服务状态 |
 | `et peers` / `routes` / `node` | Inspect peers, active tunnels & routes / 查看对端隧道与路由表 |

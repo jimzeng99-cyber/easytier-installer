@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# EasyTier Manager (et) v2.0.0
+# EasyTier Manager (et) v2.1.0
 # Clean-room cross-platform installer, multi-tunnel configurator, and ET-Web
 # fleet manager for EasyTier (Bilingual: Auto-detected Chinese / English)
 # Platforms: Linux (systemd, Alpine OpenRC) and macOS (launchd)
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="2.0.2"
+MANAGER_VERSION="2.1.0"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -20,6 +20,7 @@ UPSTREAM_REPO="EasyTier/EasyTier"
 DEFAULT_PUBLIC_PEER="tcp://public.easytier.top:11010"
 LAUNCHD_CORE_LABEL="io.easytier.core"
 LAUNCHD_WEB_LABEL="io.easytier.web"
+LAUNCHD_SOCKS5_LABEL="io.easytier.socks5"
 
 # Allow root prefix override for isolated sandbox testing
 ET_ROOT_PREFIX="${ET_ROOT_PREFIX:-}"
@@ -51,6 +52,7 @@ CONFIG_FILE="${CONF_DIR}/config.toml"
 STATE_FILE="${CONF_DIR}/manager.env"
 WEB_ENV_FILE="${CONF_DIR}/web.env"
 WEB_DB_FILE="${CONF_DIR}/et-web.db"
+SOCKS5_ENV_FILE="${CONF_DIR}/socks5.env"
 
 CORE_BIN="${INSTALL_DIR}/bin/easytier-core"
 CLI_BIN="${INSTALL_DIR}/bin/easytier-cli"
@@ -64,6 +66,10 @@ LAUNCHD_CORE_PLIST="${ET_ROOT_PREFIX}/Library/LaunchDaemons/${LAUNCHD_CORE_LABEL
 SYSTEMD_WEB_UNIT="${ET_ROOT_PREFIX}/etc/systemd/system/easytier-web.service"
 OPENRC_WEB_INIT="${ET_ROOT_PREFIX}/etc/init.d/easytier-web"
 LAUNCHD_WEB_PLIST="${ET_ROOT_PREFIX}/Library/LaunchDaemons/${LAUNCHD_WEB_LABEL}.plist"
+
+SYSTEMD_SOCKS5_UNIT="${ET_ROOT_PREFIX}/etc/systemd/system/et-socks5.service"
+OPENRC_SOCKS5_INIT="${ET_ROOT_PREFIX}/etc/init.d/et-socks5"
+LAUNCHD_SOCKS5_PLIST="${ET_ROOT_PREFIX}/Library/LaunchDaemons/${LAUNCHD_SOCKS5_LABEL}.plist"
 
 # Terminal colors (disabled when stdout is not a TTY or NO_COLOR is set)
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -100,6 +106,10 @@ WEB_CFG_PORT="22020"
 WEB_CFG_PROTO="udp"
 WEB_PUBLIC_HOST=""
 WEB_DISABLE_REG="false"
+
+SOCKS5_BIND_IP=""
+SOCKS5_PORT="7890"
+SOCKS5_PREFER_IPV6="true"
 
 detect_system_lang() {
   if [ -n "${ET_LANG:-}" ]; then
@@ -238,6 +248,43 @@ WEB_DISABLE_REG="${WEB_DISABLE_REG}"
 EOF
   umask "$old_umask"
   chmod 0600 "$WEB_ENV_FILE"
+}
+
+load_socks5_state() {
+  if [ -r "$SOCKS5_ENV_FILE" ]; then
+    local line key val
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        ''|\#*) continue ;;
+        *=*)
+          key="${line%%=*}"
+          val="${line#*=}"
+          val="${val#\"}"
+          val="${val%\"}"
+          case "$key" in
+            SOCKS5_BIND_IP)     SOCKS5_BIND_IP="$val" ;;
+            SOCKS5_PORT)        SOCKS5_PORT="$val" ;;
+            SOCKS5_PREFER_IPV6) SOCKS5_PREFER_IPV6="$val" ;;
+          esac
+          ;;
+      esac
+    done < "$SOCKS5_ENV_FILE"
+  fi
+}
+
+save_socks5_state() {
+  mkdir -p "$CONF_DIR"
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  cat > "$SOCKS5_ENV_FILE" <<EOF
+# EasyTier Mesh-Only Dual-Stack SOCKS5 settings
+SOCKS5_BIND_IP="${SOCKS5_BIND_IP}"
+SOCKS5_PORT="${SOCKS5_PORT}"
+SOCKS5_PREFER_IPV6="${SOCKS5_PREFER_IPV6}"
+EOF
+  umask "$old_umask"
+  chmod 0600 "$SOCKS5_ENV_FILE"
 }
 
 # Initialize language immediately on startup
@@ -2276,6 +2323,516 @@ manage_web_cli() {
 }
 
 # ------------------------------------------------------------------------------
+# Private Mesh-Only Dual-Stack SOCKS5 Service (microsocks via et socks5)
+# ------------------------------------------------------------------------------
+
+find_microsocks_bin() {
+  if [ -n "${ET_MICROSOCKS_BIN:-}" ]; then
+    printf '%s' "$ET_MICROSOCKS_BIN"
+    return 0
+  fi
+  local p
+  for p in \
+    "$(command -v microsocks 2>/dev/null || true)" \
+    "/usr/bin/microsocks" \
+    "/usr/local/bin/microsocks" \
+    "/opt/homebrew/bin/microsocks"
+  do
+    if [ -n "$p" ] && [ -x "$p" ]; then
+      printf '%s' "$p"
+      return 0
+    fi
+  done
+  printf '/usr/bin/microsocks'
+}
+
+ensure_microsocks_installed() {
+  local bin_path
+  bin_path="$(find_microsocks_bin)"
+  if [ -x "$bin_path" ]; then
+    return 0
+  fi
+
+  info "$(msg "正在安装轻量级双栈代理组件 microsocks..." "Installing lightweight dual-stack SOCKS5 server (microsocks)...")"
+  if [ "$OS_TYPE" = "macos" ]; then
+    die "$(msg "未找到 microsocks，请先在普通用户下执行: brew install microsocks" "microsocks not found; please run 'brew install microsocks' first")"
+  fi
+
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq microsocks
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache microsocks
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q microsocks || {
+      dnf install -y -q epel-release
+      dnf install -y -q microsocks
+    }
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y -q microsocks || {
+      yum install -y -q epel-release
+      yum install -y -q microsocks
+    }
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman -Sy --noconfirm microsocks
+  else
+    die "$(msg "无法自动安装 microsocks，请手动安装后重试" "Cannot auto-install microsocks; please install it manually")"
+  fi
+
+  bin_path="$(find_microsocks_bin)"
+  [ -x "$bin_path" ] || die "$(msg "microsocks 安装失败" "Failed to install microsocks")"
+}
+
+detect_mesh_vip() {
+  local detected=""
+  if [ -x "$CLI_BIN" ]; then
+    detected="$("$CLI_BIN" node 2>/dev/null | awk -F'|' '
+      /Virtual IP/ {
+        val = $3
+        gsub(/[[:space:]]/, "", val)
+        sub(/\/.*/, "", val)
+        if (val ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+          print val
+          exit
+        }
+      }
+    ' || true)"
+  fi
+
+  if [ -z "$detected" ]; then
+    local cfg_ip
+    cfg_ip="$(read_config_field "ipv4")"
+    cfg_ip="${cfg_ip%%/*}"
+    if [ -n "$cfg_ip" ] && validate_ipv4_cidr "${cfg_ip}/24" >/dev/null 2>&1; then
+      detected="$cfg_ip"
+    fi
+  fi
+
+  printf '%s' "$detected"
+}
+
+apply_gai_preference() {
+  local prefer_v6="$1"
+  [ "$OS_TYPE" = "linux" ] || return 0
+  local gai_file="${ET_ROOT_PREFIX}/etc/gai.conf"
+
+  if [ "$prefer_v6" = "true" ]; then
+    if [ -f "$gai_file" ] && grep -Eq '^[[:space:]]*precedence[[:space:]]+::ffff:0:0/96' "$gai_file"; then
+      sed -i.et-bak 's/^[[:space:]]*precedence[[:space:]]*::ffff:0:0\/96/#precedence ::ffff:0:0\/96/' "$gai_file"
+      rm -f "${gai_file}.et-bak"
+      ok "$(msg "已将系统出站策略恢复为 IPv6 优先 (/etc/gai.conf)" "Restored system outbound priority to IPv6-first (/etc/gai.conf)")"
+    fi
+  elif [ "$prefer_v6" = "false" ]; then
+    mkdir -p "$(dirname "$gai_file")"
+    touch "$gai_file"
+    if ! grep -Eq '^[[:space:]]*precedence[[:space:]]+::ffff:0:0/96[[:space:]]+100' "$gai_file"; then
+      printf '\nprecedence ::ffff:0:0/96  100\n' >> "$gai_file"
+    fi
+    ok "$(msg "已将系统出站策略设置为 IPv4 优先 (/etc/gai.conf)" "Configured system outbound priority to IPv4-first (/etc/gai.conf)")"
+  fi
+}
+
+enable_nonlocal_bind_sysctl() {
+  [ "$OS_TYPE" = "linux" ] || return 0
+  local sysctl_dir="${ET_ROOT_PREFIX}/etc/sysctl.d"
+  mkdir -p "$sysctl_dir"
+  printf 'net.ipv4.ip_nonlocal_bind = 1\n' > "${sysctl_dir}/99-et-socks5.conf"
+  if [ -z "$ET_ROOT_PREFIX" ] && command -v sysctl >/dev/null 2>&1; then
+    sysctl -w net.ipv4.ip_nonlocal_bind=1 >/dev/null 2>&1 || true
+  fi
+}
+
+render_socks5_systemd_unit() {
+  load_socks5_state
+  local ms_bin
+  ms_bin="$(find_microsocks_bin)"
+  cat <<EOF
+[Unit]
+Description=EasyTier Mesh-Only Dual-Stack SOCKS5 Proxy (${SOCKS5_BIND_IP}:${SOCKS5_PORT})
+After=network-online.target easytier.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${ms_bin} -i ${SOCKS5_BIND_IP} -p ${SOCKS5_PORT}
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+render_socks5_openrc_script() {
+  load_socks5_state
+  local ms_bin
+  ms_bin="$(find_microsocks_bin)"
+  cat <<EOF
+#!/sbin/openrc-run
+
+name="et-socks5"
+description="EasyTier Mesh-Only Dual-Stack SOCKS5 Proxy"
+supervisor="supervise-daemon"
+command="${ms_bin}"
+command_args="-i ${SOCKS5_BIND_IP} -p ${SOCKS5_PORT}"
+respawn_delay=3
+respawn_max=0
+output_log="${LOG_DIR}/et-socks5.out.log"
+error_log="${LOG_DIR}/et-socks5.err.log"
+
+depend() {
+    need net
+    after easytier
+}
+
+start_pre() {
+    checkpath --directory --mode 0755 "${LOG_DIR}"
+}
+EOF
+}
+
+render_socks5_launchd_plist() {
+  load_socks5_state
+  local ms_bin esc_bin esc_ip esc_log
+  ms_bin="$(find_microsocks_bin)"
+  esc_bin="$(xml_escape "$ms_bin")"
+  esc_ip="$(xml_escape "$SOCKS5_BIND_IP")"
+  esc_log="$(xml_escape "$LOG_DIR")"
+
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${LAUNCHD_SOCKS5_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${esc_bin}</string>
+    <string>-i</string>
+    <string>${esc_ip}</string>
+    <string>-p</string>
+    <string>${SOCKS5_PORT}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${esc_log}/et-socks5.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>${esc_log}/et-socks5.err.log</string>
+</dict>
+</plist>
+EOF
+}
+
+install_socks5_service_definition() {
+  local init_sys
+  init_sys="$(detect_init_system)"
+  mkdir -p "$LOG_DIR" "$CONF_DIR"
+  enable_nonlocal_bind_sysctl
+
+  case "$init_sys" in
+    systemd)
+      mkdir -p "$(dirname "$SYSTEMD_SOCKS5_UNIT")"
+      render_socks5_systemd_unit > "$SYSTEMD_SOCKS5_UNIT"
+      chmod 0644 "$SYSTEMD_SOCKS5_UNIT"
+      systemctl daemon-reload
+      ;;
+    openrc)
+      mkdir -p "$(dirname "$OPENRC_SOCKS5_INIT")"
+      render_socks5_openrc_script > "$OPENRC_SOCKS5_INIT"
+      chmod 0755 "$OPENRC_SOCKS5_INIT"
+      ;;
+    launchd)
+      mkdir -p "$(dirname "$LAUNCHD_SOCKS5_PLIST")"
+      render_socks5_launchd_plist > "$LAUNCHD_SOCKS5_PLIST"
+      chmod 0644 "$LAUNCHD_SOCKS5_PLIST"
+      chown root:wheel "$LAUNCHD_SOCKS5_PLIST" 2>/dev/null || true
+      ;;
+    *)
+      die "$(msg "未检测到受支持的服务管理器" "No supported service manager found")"
+      ;;
+  esac
+}
+
+is_socks5_service_running() {
+  local init_sys
+  init_sys="$(detect_init_system)"
+  case "$init_sys" in
+    systemd)
+      systemctl is-active --quiet et-socks5 2>/dev/null
+      ;;
+    openrc)
+      rc-service et-socks5 status >/dev/null 2>&1
+      ;;
+    launchd)
+      launchctl print "system/${LAUNCHD_SOCKS5_LABEL}" 2>/dev/null | grep -q 'state = running'
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+check_builtin_socks5_conflict() {
+  local port="$1"
+  if [ -z "$ET_ROOT_PREFIX" ] && command -v ss >/dev/null 2>&1; then
+    if ss -tlnp 2>/dev/null | grep -E "(0\\.0\\.0\\.0|\\*):${port}[[:space:]]" | grep -q "easytier"; then
+      die "$(msg "端口 ${port} 正被 EasyTier 内置公网 SOCKS5 占用！请先在 ET-Web 面板清空该节点的内置 SOCKS5 端口保存，或使用 --port 7891 指定其他端口" "Port ${port} is currently bound on 0.0.0.0 by EasyTier built-in SOCKS5! Clear the built-in SOCKS5 port in ET-Web first, or pass --port 7891")"
+    fi
+  fi
+}
+
+socks5_service_start() {
+  load_socks5_state
+  [ -n "$SOCKS5_BIND_IP" ] || die "$(msg "尚未配置 SOCKS5 绑定虚拟 IP，请先运行 'et socks5'" "SOCKS5 bind IP not configured; run 'et socks5' first")"
+  ensure_microsocks_installed
+  check_builtin_socks5_conflict "$SOCKS5_PORT"
+  apply_gai_preference "$SOCKS5_PREFER_IPV6"
+  install_socks5_service_definition
+
+  local init_sys
+  init_sys="$(detect_init_system)"
+  case "$init_sys" in
+    systemd)
+      systemctl enable et-socks5 >/dev/null 2>&1 || true
+      systemctl restart et-socks5
+      ;;
+    openrc)
+      rc-update add et-socks5 default >/dev/null 2>&1 || true
+      rc-service et-socks5 restart 2>/dev/null || rc-service et-socks5 start
+      ;;
+    launchd)
+      launchctl bootout "system/${LAUNCHD_SOCKS5_LABEL}" >/dev/null 2>&1 || true
+      if ! launchctl bootstrap system "$LAUNCHD_SOCKS5_PLIST" >/dev/null 2>&1; then
+        launchctl load -w "$LAUNCHD_SOCKS5_PLIST"
+      fi
+      launchctl kickstart -k "system/${LAUNCHD_SOCKS5_LABEL}" >/dev/null 2>&1 || true
+      ;;
+    *)
+      die "$(msg "当前系统不支持服务管理" "Service management unsupported")"
+      ;;
+  esac
+  ok "$(msg "内网专属双栈 SOCKS5 已启动并开机自启" "Mesh-only dual-stack SOCKS5 started & enabled on boot"): socks5h://${SOCKS5_BIND_IP}:${SOCKS5_PORT}"
+}
+
+socks5_service_stop() {
+  local init_sys
+  init_sys="$(detect_init_system)"
+  case "$init_sys" in
+    systemd)
+      systemctl stop et-socks5 2>/dev/null || true
+      ;;
+    openrc)
+      rc-service et-socks5 stop 2>/dev/null || true
+      ;;
+    launchd)
+      if ! launchctl bootout "system/${LAUNCHD_SOCKS5_LABEL}" >/dev/null 2>&1; then
+        launchctl unload "$LAUNCHD_SOCKS5_PLIST" >/dev/null 2>&1 || true
+      fi
+      ;;
+  esac
+  ok "$(msg "内网双栈 SOCKS5 服务已停止" "Mesh-only SOCKS5 service stopped")"
+}
+
+socks5_service_disable() {
+  socks5_service_stop
+  local init_sys
+  init_sys="$(detect_init_system)"
+  case "$init_sys" in
+    systemd)
+      systemctl disable et-socks5 >/dev/null 2>&1 || true
+      rm -f "$SYSTEMD_SOCKS5_UNIT"
+      systemctl daemon-reload 2>/dev/null || true
+      ;;
+    openrc)
+      rc-update del et-socks5 default >/dev/null 2>&1 || true
+      rm -f "$OPENRC_SOCKS5_INIT"
+      ;;
+    launchd)
+      rm -f "$LAUNCHD_SOCKS5_PLIST"
+      ;;
+  esac
+  rm -f "$SOCKS5_ENV_FILE" "${ET_ROOT_PREFIX}/etc/sysctl.d/99-et-socks5.conf"
+  ok "$(msg "已彻底关闭并移除内网 SOCKS5 服务" "Removed mesh-only SOCKS5 service")"
+}
+
+socks5_service_status() {
+  load_socks5_state
+  local init_sys
+  init_sys="$(detect_init_system)"
+  printf '%s=== %s (%s) ===%s\n' "$C_BOLD" "$(msg "内网专属双栈 SOCKS5 状态" "Mesh-Only Dual-Stack SOCKS5 Status")" "$init_sys" "$C_RESET"
+  printf '  %-18s : %s:%s\n' "$(msg "内网监听地址" "Mesh Bind Addr")" "${SOCKS5_BIND_IP:-$(msg "未配置" "unconfigured")}" "$SOCKS5_PORT"
+  printf '  %-18s : %s\n\n' "$(msg "优先 IPv6 出站" "Prefer IPv6 Exit")" "$SOCKS5_PREFER_IPV6"
+  case "$init_sys" in
+    systemd)
+      systemctl --no-pager -l status et-socks5 || true
+      ;;
+    openrc)
+      rc-service et-socks5 status || true
+      ;;
+    launchd)
+      if [ -f "$LAUNCHD_SOCKS5_PLIST" ]; then
+        launchctl print "system/${LAUNCHD_SOCKS5_LABEL}" 2>/dev/null | head -n 25 || echo "$(msg "服务未加载" "Service not loaded")"
+      else
+        echo "$(msg "服务未注册" "Service not registered")"
+      fi
+      ;;
+  esac
+}
+
+setup_socks5_auto_or_cli() {
+  load_socks5_state
+  local req_ip=""
+  local req_port="${SOCKS5_PORT:-7890}"
+  local prefer_v6="${SOCKS5_PREFER_IPV6:-true}"
+  local no_start=0
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --bind|-i)
+        [ "$#" -ge 2 ] || die "--bind requires an IPv4 address"
+        req_ip="${2%%/*}"
+        validate_ipv4_cidr "${req_ip}/24" >/dev/null || die "Invalid bind IPv4: $2"
+        shift 2
+        ;;
+      --port|-p)
+        [ "$#" -ge 2 ] || die "--port requires a port number"
+        validate_port "$2" || die "Invalid port: $2"
+        req_port="$2"
+        shift 2
+        ;;
+      --prefer-ipv6)
+        prefer_v6="true"
+        shift
+        ;;
+      --prefer-ipv4)
+        prefer_v6="false"
+        shift
+        ;;
+      --no-start)
+        no_start=1
+        shift
+        ;;
+      *)
+        die "Unknown socks5 argument: $1"
+        ;;
+    esac
+  done
+
+  if [ -z "$req_ip" ]; then
+    req_ip="$(detect_mesh_vip)"
+  fi
+  if [ -z "$req_ip" ] && [ -n "$SOCKS5_BIND_IP" ]; then
+    req_ip="$SOCKS5_BIND_IP"
+  fi
+  if [ -z "$req_ip" ]; then
+    die "$(msg "未能自动识别本机 EasyTier 虚拟 IP（请确认本机已加入网络并分配了虚拟 IP，或使用 --bind 192.168.240.x 手动指定）" "Could not auto-detect EasyTier virtual IPv4; ensure node has joined a network, or specify --bind 192.168.x.x")"
+  fi
+
+  SOCKS5_BIND_IP="$req_ip"
+  SOCKS5_PORT="$req_port"
+  SOCKS5_PREFER_IPV6="$prefer_v6"
+  save_socks5_state
+
+  ok "$(msg "已保存内网双栈 SOCKS5 配置" "Saved mesh-only dual-stack SOCKS5 config"): ${SOCKS5_BIND_IP}:${SOCKS5_PORT} (IPv6-first=${SOCKS5_PREFER_IPV6})"
+
+  if [ "$no_start" -eq 0 ] && [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
+    socks5_service_start
+  fi
+}
+
+setup_socks5_interactive() {
+  load_socks5_state
+  local auto_vip
+  auto_vip="$(detect_mesh_vip)"
+  local default_vip="${auto_vip:-${SOCKS5_BIND_IP:-}}"
+
+  printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "配置内网专属双栈 SOCKS5 代理 (microsocks)" "Configure Mesh-Only Dual-Stack SOCKS5 Proxy (microsocks)")" "$C_RESET"
+  printf '%s\n\n' "$(msg "说明: 仅绑定在本机 EasyTier 虚拟内网 IP 上，公网彻底隐身不可扫，且完整支持 IPv4 + IPv6 双栈出站！" "Binds strictly to EasyTier virtual IP (invisible to public internet) with full IPv4 + IPv6 dual-stack exit!")"
+
+  local bind_ip=""
+  while true; do
+    local raw_vip
+    raw_vip="$(prompt_line "$(msg "1. 绑定的本机虚拟内网 IPv4" "1. Local EasyTier virtual IPv4 to bind")" "$default_vip")"
+    raw_vip="${raw_vip%%/*}"
+    if [ -n "$raw_vip" ] && validate_ipv4_cidr "${raw_vip}/24" >/dev/null 2>&1; then
+      bind_ip="$raw_vip"
+      break
+    fi
+    warn "$(msg "请输入有效的虚拟内网 IPv4，如 192.168.240.200" "Enter a valid virtual IPv4, e.g. 192.168.240.200")"
+  done
+
+  local port="$SOCKS5_PORT"
+  while true; do
+    local raw_p
+    raw_p="$(prompt_line "$(msg "2. SOCKS5 监听端口 (注意先在面板清空同名内置端口)" "2. SOCKS5 listen port (clear built-in panel SOCKS5 first if using 7890)")" "$SOCKS5_PORT")"
+    if validate_port "$raw_p"; then
+      port="$raw_p"
+      break
+    fi
+    warn "$(msg "请输入 1-65535 有效端口" "Enter a valid port 1-65535")"
+  done
+
+  local prefer_v6="true"
+  if ! prompt_yes_no "$(msg "3. 双栈网站是否优先使用本机 IPv6 地址出站上网？" "3. Prefer this server's IPv6 address when exiting to dual-stack websites?")" "y"; then
+    prefer_v6="false"
+  fi
+
+  SOCKS5_BIND_IP="$bind_ip"
+  SOCKS5_PORT="$port"
+  SOCKS5_PREFER_IPV6="$prefer_v6"
+  save_socks5_state
+
+  if [ "${ET_NO_SERVICE_START:-0}" != "1" ]; then
+    socks5_service_start
+  fi
+}
+
+manage_socks5_cli() {
+  if [ "$#" -eq 0 ]; then
+    setup_socks5_auto_or_cli
+    return 0
+  fi
+
+  case "$1" in
+    on|setup)
+      shift
+      setup_socks5_auto_or_cli "$@"
+      ;;
+    --*)
+      setup_socks5_auto_or_cli "$@"
+      ;;
+    wizard|interactive)
+      setup_socks5_interactive
+      ;;
+    start)
+      socks5_service_start
+      ;;
+    stop)
+      socks5_service_stop
+      ;;
+    restart)
+      socks5_service_stop
+      sleep 1
+      socks5_service_start
+      ;;
+    off|remove|disable)
+      socks5_service_disable
+      ;;
+    status)
+      socks5_service_status
+      ;;
+    *)
+      die "Usage: et socks5 [on|off|status|start|stop|restart|--port <PORT>|--bind <VIP>|--prefer-ipv6|--prefer-ipv4]"
+      ;;
+  esac
+}
+
+# ------------------------------------------------------------------------------
 # Legacy Migration, Language Switcher, Inspection, Proxy & Uninstall
 # ------------------------------------------------------------------------------
 
@@ -2503,11 +3060,13 @@ uninstall_all() {
   service_stop || true
   service_disable || true
   web_service_disable || true
+  socks5_service_disable || true
   cleanup_conflicting_legacy_daemons || true
 
   rm -f \
     "$SYSTEMD_CORE_UNIT" "$OPENRC_CORE_INIT" "$LAUNCHD_CORE_PLIST" \
-    "$SYSTEMD_WEB_UNIT" "$OPENRC_WEB_INIT" "$LAUNCHD_WEB_PLIST"
+    "$SYSTEMD_WEB_UNIT" "$OPENRC_WEB_INIT" "$LAUNCHD_WEB_PLIST" \
+    "$SYSTEMD_SOCKS5_UNIT" "$OPENRC_SOCKS5_INIT" "$LAUNCHD_SOCKS5_PLIST"
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload 2>/dev/null || true
   fi
@@ -2598,10 +3157,44 @@ web_submenu() {
   done
 }
 
+socks5_submenu() {
+  while true; do
+    load_socks5_state
+    local s5_badge
+    if is_socks5_service_running; then
+      s5_badge="${C_GREEN}$(msg "运行中" "Running") (${SOCKS5_BIND_IP}:${SOCKS5_PORT} | IPv6-first=${SOCKS5_PREFER_IPV6})${C_RESET}"
+    else
+      s5_badge="${C_DIM}$(msg "未启用" "Inactive")${C_RESET}"
+    fi
+
+    printf '\n%s=== %s ===%s\n' "$C_BOLD" "$(msg "内网专属双栈 SOCKS5 代理管理 (microsocks)" "Mesh-Only Dual-Stack SOCKS5 Proxy (microsocks)")" "$C_RESET"
+    printf '  %s: %s\n' "$(msg "当前状态" "Status")" "$s5_badge"
+    printf '%s------------------------------------------------------------%s\n' "$C_CYAN" "$C_RESET"
+    printf '  1) %s\n' "$(msg "一键自动识别本机虚拟 IP 并启用 7890 双栈代理 (推荐)" "One-click auto-detect virtual IP & enable port 7890 (Recommended)")"
+    printf '  2) %s\n' "$(msg "向导自定义绑定虚拟 IP / 端口 / IPv6 出站优先级" "Interactive custom IP / port / IPv6 priority setup")"
+    printf '  3) %s\n' "$(msg "重启代理服务 (restart)" "Restart SOCKS5 service")"
+    printf '  4) %s\n' "$(msg "查看代理服务状态 (status)" "Check SOCKS5 service status")"
+    printf '  5) %s\n' "$(msg "关闭并移除代理服务 (off)" "Stop & remove SOCKS5 service")"
+    printf '  0) %s\n' "$(msg "返回主菜单" "Back to main menu")"
+    local s_choice
+    s_choice="$(prompt_line "$(msg "请选择操作" "Select action")" "0")"
+    case "$s_choice" in
+      1) setup_socks5_auto_or_cli; pause_enter ;;
+      2) setup_socks5_interactive; pause_enter ;;
+      3) socks5_service_stop; sleep 1; socks5_service_start ;;
+      4) socks5_service_status; pause_enter ;;
+      5) socks5_service_disable ;;
+      0) break ;;
+      *) warn "$(msg "无效选项" "Invalid option"): $s_choice" ;;
+    esac
+  done
+}
+
 render_dashboard_header() {
   load_state
   load_web_state
-  local init_sys ver net_desc run_badge boot_badge web_badge
+  load_socks5_state
+  local init_sys ver net_desc run_badge boot_badge web_badge s5_badge
   init_sys="$(detect_init_system)"
   ver="$(get_installed_version)"
 
@@ -2631,6 +3224,12 @@ render_dashboard_header() {
     web_badge="${C_DIM}$(msg "未启用" "Inactive")${C_RESET}"
   fi
 
+  if is_socks5_service_running; then
+    s5_badge="${C_GREEN}$(msg "运行中" "Running") (${SOCKS5_BIND_IP}:${SOCKS5_PORT} $(msg "双栈" "Dual-Stack"))${C_RESET}"
+  else
+    s5_badge="${C_DIM}$(msg "未启用" "Inactive")${C_RESET}"
+  fi
+
   printf '\n%s============================================================%s\n' "$C_CYAN" "$C_RESET"
   printf '  %s%s (et v%s)%s\n' "$C_BOLD" "$(msg "EasyTier 全栈管理控制台" "EasyTier Fleet & Node Manager")" "$MANAGER_VERSION" "$C_RESET"
   printf '  Repo: https://github.com/%s/%s\n' "$REPO_OWNER" "$REPO_NAME"
@@ -2639,6 +3238,7 @@ render_dashboard_header() {
   printf '  %-10s : %s\n' "$(msg "核心版本" "Version")" "$ver"
   printf '  %-10s : %s (%s) | %s\n' "$(msg "节点服务" "Node Svc")" "$run_badge" "$boot_badge" "$net_desc"
   printf '  %-10s : %s\n' "$(msg "Web 面板" "ET-Web")" "$web_badge"
+  printf '  %-10s : %s\n' "$(msg "内网代理" "SOCKS5")" "$s5_badge"
   printf '%s============================================================%s\n' "$C_CYAN" "$C_RESET"
 }
 
@@ -2650,18 +3250,19 @@ interactive_menu() {
     printf '  2) %s\n' "$(msg "向导配置组网 [本地多隧道模式: TCP/UDP/WS/WSS/WG 双栈]" "Setup Network Wizard [Local Multi-Tunnel TOML]")"
     printf '  3) %s\n' "$(msg "接入 ET-Web 面板 [受管客户端模式: 多机集中管理]" "Join ET-Web Console [Managed Client Mode]")"
     printf '  4) %s\n' "$(msg "自建 ET-Web 私有总控面板管理 [主力公网 VPS 专用]" "Self-Hosted ET-Web Server Management [Hub VPS]")"
-    printf '  5) %s\n' "$(msg "节点服务控制 (启动 / 停止 / 重启 / 自启 / 日志)" "Node Service Control (Start / Stop / Restart / Logs)")"
-    printf '  6) %s\n' "$(msg "查看实时组网状态 (本机信息 / 对端隧道 / 路由表)" "Inspect Live Mesh Status (Node / Peers / Routes)")"
-    printf '  7) %s\n' "$(msg "查看或手动编辑本地 config.toml" "View or Edit Local config.toml")"
-    printf '  8) %s\n' "$(msg "旧版脚本环境检测与平滑迁移清理" "Legacy Script Audit & Clean Migration")"
-    printf '  9) %s\n' "$(msg "设置 GitHub 下载加速代理" "Configure GitHub Download Mirror")"
-    printf ' 10) %s\n' "$(msg "更新 et 管理脚本自身" "Self-Update 'et' Manager Script")"
-    printf ' 11) %s\n' "$(msg "切换语言 / Switch Language (中文 <-> English)" "Switch Language / 切换语言 (English <-> 中文)")"
-    printf ' 12) %s\n' "$(msg "彻底卸载 EasyTier" "Complete Uninstall")"
+    printf '  5) %s\n' "$(msg "内网专属双栈 SOCKS5 代理管理 [防公网扫端口 + 原生 IPv6 出站]" "Mesh-Only Dual-Stack SOCKS5 Proxy [Safe VIP + IPv6 Exit]")"
+    printf '  6) %s\n' "$(msg "节点服务控制 (启动 / 停止 / 重启 / 自启 / 日志)" "Node Service Control (Start / Stop / Restart / Logs)")"
+    printf '  7) %s\n' "$(msg "查看实时组网状态 (本机信息 / 对端隧道 / 路由表)" "Inspect Live Mesh Status (Node / Peers / Routes)")"
+    printf '  8) %s\n' "$(msg "查看或手动编辑本地 config.toml" "View or Edit Local config.toml")"
+    printf '  9) %s\n' "$(msg "旧版脚本环境检测与平滑迁移清理" "Legacy Script Audit & Clean Migration")"
+    printf ' 10) %s\n' "$(msg "设置 GitHub 下载加速代理" "Configure GitHub Download Mirror")"
+    printf ' 11) %s\n' "$(msg "更新 et 管理脚本自身" "Self-Update 'et' Manager Script")"
+    printf ' 12) %s\n' "$(msg "切换语言 / Switch Language (中文 <-> English)" "Switch Language / 切换语言 (English <-> 中文)")"
+    printf ' 13) %s\n' "$(msg "彻底卸载 EasyTier" "Complete Uninstall")"
     printf '  0) %s\n' "$(msg "退出" "Exit")"
     printf '%s------------------------------------------------------------%s\n' "$C_CYAN" "$C_RESET"
     local choice
-    choice="$(prompt_line "$(msg "请输入编号 [0-12]" "Select option [0-12]")" "")"
+    choice="$(prompt_line "$(msg "请输入编号 [0-13]" "Select option [0-13]")" "")"
     case "$choice" in
       1)
         install_easytier_core ""
@@ -2679,13 +3280,16 @@ interactive_menu() {
         web_submenu
         ;;
       5)
-        service_submenu
+        socks5_submenu
         ;;
       6)
+        service_submenu
+        ;;
+      7)
         inspect_network_all || true
         pause_enter
         ;;
-      7)
+      8)
         if prompt_yes_no "$(msg "是否使用编辑器修改 config.toml？(选 n 则仅预览内容)" "Open config.toml in editor? (Choose n to preview only)")" "n"; then
           manage_config edit || true
         else
@@ -2693,22 +3297,22 @@ interactive_menu() {
           pause_enter
         fi
         ;;
-      8)
+      9)
         migrate_legacy_installation
         pause_enter
         ;;
-      9)
+      10)
         configure_proxy ""
         pause_enter
         ;;
-      10)
+      11)
         self_update_manager
         pause_enter
         ;;
-      11|l|L)
+      12|l|L)
         configure_language ""
         ;;
-      12)
+      13)
         uninstall_all ""
         exit 0
         ;;
@@ -2716,7 +3320,7 @@ interactive_menu() {
         exit 0
         ;;
       *)
-        warn "$(msg "请输入 0 到 12 之间的有效编号" "Please enter a valid number between 0 and 12")"
+        warn "$(msg "请输入 0 到 13 之间的有效编号" "Please enter a valid number between 0 and 13")"
         ;;
     esac
   done
@@ -2751,6 +3355,8 @@ EasyTier Manager (et) v${MANAGER_VERSION}
                                   一键接入自建或官方 ET-Web 集中管理面板
   et web [setup|start|stop|restart|status|lock|unlock|logs|remove]
                                   部署与管理自建私有 easytier-web-embed 总控台
+  et socks5 [on|off|status|restart|--port 7890|--bind <VIP>|--prefer-ipv6]
+                                  一键开启仅绑定虚拟内网 IP 的安全双栈 (IPv4+IPv6) SOCKS5 代理
   et start | stop | restart       启动 / 停止 / 重启节点服务
   et enable | disable | status    开启自启 / 取消自启 / 查看状态
   et peers | routes | node        查看对等节点与隧道 / 路由表 / 本机信息
@@ -2787,6 +3393,8 @@ Usage:
                                   Enroll node into self-hosted or official ET-Web console
   et web [setup|start|stop|restart|status|lock|unlock|logs|remove]
                                   Deploy & manage self-hosted easytier-web-embed server
+  et socks5 [on|off|status|restart|--port 7890|--bind <VIP>|--prefer-ipv6]
+                                  One-click mesh-only dual-stack (IPv4+IPv6) SOCKS5 proxy
   et start | stop | restart       Start / stop / restart node service
   et enable | disable | status    Enable autostart / disable / check status
   et peers | routes | node        Inspect peers & active tunnels / routes / local node
@@ -2863,6 +3471,10 @@ main() {
       ensure_root web "$@"
       manage_web_cli "$@"
       ;;
+    socks5)
+      ensure_root socks5 "$@"
+      manage_socks5_cli "$@"
+      ;;
     migrate)
       ensure_root migrate
       migrate_legacy_installation
@@ -2927,13 +3539,16 @@ main() {
       ;;
     render-service)
       case "${1:-}" in
-        systemd)     render_systemd_unit ;;
-        openrc)      render_openrc_script ;;
-        launchd)     render_launchd_plist ;;
-        web-systemd) render_web_systemd_unit ;;
-        web-openrc)  render_web_openrc_script ;;
-        web-launchd) render_web_launchd_plist ;;
-        *)           die "Usage: et render-service <systemd|openrc|launchd|web-systemd|web-openrc|web-launchd>" ;;
+        systemd)        render_systemd_unit ;;
+        openrc)         render_openrc_script ;;
+        launchd)        render_launchd_plist ;;
+        web-systemd)    render_web_systemd_unit ;;
+        web-openrc)     render_web_openrc_script ;;
+        web-launchd)    render_web_launchd_plist ;;
+        socks5-systemd) render_socks5_systemd_unit ;;
+        socks5-openrc)  render_socks5_openrc_script ;;
+        socks5-launchd) render_socks5_launchd_plist ;;
+        *)              die "Usage: et render-service <systemd|openrc|launchd|web-*|socks5-*>" ;;
       esac
       ;;
     resolve-asset)

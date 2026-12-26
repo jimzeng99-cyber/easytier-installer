@@ -70,13 +70,13 @@ try {
     if (-not (Test-Path -LiteralPath $EtCmd))      { Fail-Test 'et.cmd shortcut was not created' }
 
     $verEn = (& $ManagerPs1 version) -join "`n"
-    if ($verEn -notmatch 'v2\.0\.2 \(lang=en\)') {
+    if ($verEn -notmatch 'v2\.1\.0 \(lang=en\)') {
         Fail-Test "Unexpected English version output: $verEn"
     }
 
     $env:ET_LANG = 'zh_CN'
     $verZh = (& $ManagerPs1 version) -join "`n"
-    if ($verZh -notmatch 'v2\.0\.2 \(lang=zh\)') {
+    if ($verZh -notmatch 'v2\.1\.0 \(lang=zh\)') {
         Fail-Test "Unexpected Chinese version output: $verZh"
     }
     $env:ET_LANG = ''
