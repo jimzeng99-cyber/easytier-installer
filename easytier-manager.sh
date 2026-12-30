@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# EasyTier Manager (et) v2.2.2
+# EasyTier Manager (et) v2.3.0
 # Clean-room cross-platform installer, multi-tunnel configurator, and ET-Web
 # fleet manager for EasyTier (Bilingual: Auto-detected Chinese / English)
 # Platforms: Linux (systemd, Alpine OpenRC) and macOS (launchd)
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MANAGER_VERSION="2.2.2"
+MANAGER_VERSION="2.3.0"
 REPO_OWNER="jimzeng99-cyber"
 REPO_NAME="easytier-installer"
 REPO_BRANCH="main"
@@ -643,6 +643,23 @@ get_installed_version() {
 # Install & Upgrade EasyTier Binaries (Core + CLI + Web-Embed)
 # ------------------------------------------------------------------------------
 
+resolve_nightly_asset_from_sums() {
+  local sums_file="$1"
+  local arch
+  arch="$(detect_arch)"
+  local prefix="easytier-${OS_TYPE}-${arch}-"
+  awk -v pfx="$prefix" '
+    NF >= 2 {
+      fname = $2
+      sub(/^\*/, "", fname)
+      if (index(fname, pfx) == 1 && fname ~ /\.zip$/) {
+        print fname
+        exit
+      }
+    }
+  ' "$sums_file"
+}
+
 install_easytier_core() {
   local target_version="${1:-}"
   ensure_dependencies
@@ -653,23 +670,37 @@ install_easytier_core() {
     target_version="$(fetch_latest_version)"
   fi
 
-  case "$target_version" in
-    v*) ;;
-    *)  target_version="v${target_version}" ;;
-  esac
-
-  local asset_name
-  asset_name="$(resolve_asset_name "$target_version")"
-
-  local base_release_url="https://github.com/${UPSTREAM_REPO}/releases/download/${target_version}"
-  local zip_url sums_url
-  zip_url="$(build_download_url "${base_release_url}/${asset_name}")"
-  sums_url="$(build_download_url "${base_release_url}/SHA256SUMS")"
-
   local work_dir
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/easytier-install.XXXXXX")"
 
-  info "$(msg "目标版本" "Target release"): ${target_version} (${OS_TYPE}/$(detect_arch))"
+  local release_tag asset_name base_release_url zip_url sums_url sums_downloaded=0
+  if [ "$target_version" = "nightly" ] || [ "$target_version" = "Nightly" ]; then
+    release_tag="nightly"
+    base_release_url="https://github.com/${UPSTREAM_REPO}/releases/download/nightly"
+    sums_url="$(build_download_url "${base_release_url}/SHA256SUMS")"
+    info "$(msg "正在拉取 Nightly 构建清单 (SHA256SUMS)..." "Fetching Nightly build manifest (SHA256SUMS)...")"
+    if http_get_file "$sums_url" "${work_dir}/SHA256SUMS" 2>/dev/null; then
+      sums_downloaded=1
+      asset_name="$(resolve_nightly_asset_from_sums "${work_dir}/SHA256SUMS")"
+    fi
+    if [ -z "${asset_name:-}" ]; then
+      local fallback_ver
+      fallback_ver="$(fetch_latest_version)"
+      asset_name="$(resolve_asset_name "$fallback_ver")"
+    fi
+  else
+    case "$target_version" in
+      v*) release_tag="$target_version" ;;
+      *)  release_tag="v${target_version}" ;;
+    esac
+    asset_name="$(resolve_asset_name "$release_tag")"
+    base_release_url="https://github.com/${UPSTREAM_REPO}/releases/download/${release_tag}"
+    sums_url="$(build_download_url "${base_release_url}/SHA256SUMS")"
+  fi
+
+  zip_url="$(build_download_url "${base_release_url}/${asset_name}")"
+
+  info "$(msg "目标版本" "Target release"): ${release_tag} (${OS_TYPE}/$(detect_arch))"
   info "$(msg "下载地址" "Download URL"): ${zip_url}"
 
   if ! http_get_file "$zip_url" "${work_dir}/${asset_name}"; then
@@ -677,7 +708,7 @@ install_easytier_core() {
     die "$(msg "下载失败，请检查网络连接或使用 'et proxy' 配置加速镜像" "Download failed; check network or configure a mirror via 'et proxy'")"
   fi
 
-  if http_get_file "$sums_url" "${work_dir}/SHA256SUMS" 2>/dev/null; then
+  if [ "$sums_downloaded" -eq 1 ] || http_get_file "$sums_url" "${work_dir}/SHA256SUMS" 2>/dev/null; then
     if ! verify_asset_checksum "${work_dir}/${asset_name}" "$asset_name" "${work_dir}/SHA256SUMS"; then
       rm -rf "$work_dir"
       exit 1
@@ -730,9 +761,9 @@ install_easytier_core() {
   rm -rf "$work_dir"
 
   if [ -x "$WEB_EMBED_BIN" ]; then
-    ok "EasyTier ${target_version} (core / cli / web-embed) -> ${INSTALL_DIR}/bin"
+    ok "EasyTier ${release_tag} (core / cli / web-embed) -> ${INSTALL_DIR}/bin"
   else
-    ok "EasyTier ${target_version} (core / cli) -> ${INSTALL_DIR}/bin"
+    ok "EasyTier ${release_tag} (core / cli) -> ${INSTALL_DIR}/bin"
   fi
 
   if [ "$web_was_running" -eq 1 ]; then
@@ -3466,7 +3497,11 @@ interactive_menu() {
     choice="$(prompt_line "$(msg "请输入编号 [0-13]" "Select option [0-13]")" "")"
     case "$choice" in
       1)
-        install_easytier_core ""
+        if prompt_yes_no "$(msg "是否安装最新正式版 Stable？(选 n 则安装最新每日开发版 Nightly)" "Install latest Stable release? (Choose n for latest Nightly build)")" "y"; then
+          install_easytier_core ""
+        else
+          install_easytier_core "nightly"
+        fi
         pause_enter
         ;;
       2)
@@ -3539,7 +3574,8 @@ EasyTier Manager (et) v${MANAGER_VERSION}
 
 用法:
   et                              启动交互式全栈管理控制台
-  et install [--version vX.Y.Z]   安装或升级官方 core / cli / web-embed 组件（含 SHA-256 校验）
+  et install [--version vX.Y.Z | --nightly]
+                                  安装或升级官方最新正式版或 Nightly 开发版（含 SHA-256 校验）
   et setup [选项]                 生成本地多隧道 config.toml 并启动服务
       --name <NET> --secret <SEC> 指定网络名称与密钥（非交互模式必填）
       --dhcp | --ipv4 <IP/CIDR> | --no-ipv4
@@ -3577,7 +3613,8 @@ Full Dual-Stack Multi-Tunnel (TCP/UDP/WS/WSS/WG) & Self-Hosted ET-Web Manager
 
 Usage:
   et                              Launch interactive management console
-  et install [--version vX.Y.Z]   Install/upgrade official core, cli & web-embed (SHA-256 verified)
+  et install [--version vX.Y.Z | --nightly]
+                                  Install/upgrade Stable or Nightly core, cli & web-embed (SHA-256 verified)
   et setup [options]              Configure local multi-tunnel config.toml & start service
       --name <NET> --secret <SEC> Network name and secret (required in CLI mode)
       --dhcp | --ipv4 <IP/CIDR> | --no-ipv4
@@ -3634,6 +3671,10 @@ main() {
       local req_ver=""
       while [ "$#" -gt 0 ]; do
         case "$1" in
+          --nightly)
+            req_ver="nightly"
+            shift
+            ;;
           --version|-v)
             [ "$#" -ge 2 ] || die "--version requires a value"
             req_ver="$2"

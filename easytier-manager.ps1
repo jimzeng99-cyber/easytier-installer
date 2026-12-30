@@ -1,5 +1,5 @@
 # ==============================================================================
-# EasyTier Manager for Windows (et) v2.2.2
+# EasyTier Manager for Windows (et) v2.3.0
 # Clean-room Windows installer, multi-tunnel configurator, and ET-Web client/hub
 # Pure 7-bit ASCII source with runtime Unicode decoding (PS 5.1 GBK/ANSI safe)
 # Compatible with Windows PowerShell 5.1+ and PowerShell 7+
@@ -15,7 +15,7 @@ try {
 } catch {
 }
 
-$Script:ManagerVersion = '2.2.2'
+$Script:ManagerVersion = '2.3.0'
 $Script:RepoOwner      = 'jimzeng99-cyber'
 $Script:RepoName       = 'easytier-installer'
 $Script:RepoBranch     = 'main'
@@ -359,28 +359,57 @@ function Install-EasyTierCore {
         Write-Info (Select-Text '\u6b63\u5728\u67e5\u8be2 EasyTier \u5b98\u65b9\u6700\u65b0\u7248\u672c...' 'Querying latest official EasyTier release...')
         $TargetVersion = Get-LatestVersionTag
     }
-    if (-not $TargetVersion.StartsWith('v')) {
-        $TargetVersion = "v$TargetVersion"
-    }
-
-    $assetName = Resolve-WindowsAssetName -Version $TargetVersion
-    $baseRelease = "https://github.com/$($Script:UpstreamRepo)/releases/download/$TargetVersion"
-    $zipUrl  = Format-DownloadUrl "$baseRelease/$assetName"
-    $sumsUrl = Format-DownloadUrl "$baseRelease/SHA256SUMS"
 
     $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("easytier-win-" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
     try {
-        $zipPath  = Join-Path $tempDir $assetName
         $sumsPath = Join-Path $tempDir 'SHA256SUMS'
+        $sumsDownloaded = $false
+        $releaseTag = ''
+        $assetName = ''
 
-        Write-Info ((Select-Text '\u76ee\u6807\u7248\u672c' 'Target release') + ": $TargetVersion (windows/$(Get-WindowsArch))")
+        if ($TargetVersion.ToLowerInvariant() -eq 'nightly') {
+            $releaseTag = 'nightly'
+            $baseRelease = "https://github.com/$($Script:UpstreamRepo)/releases/download/nightly"
+            $sumsUrl = Format-DownloadUrl "$baseRelease/SHA256SUMS"
+            try {
+                Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing
+                $sumsDownloaded = $true
+                $pfx = "easytier-windows-$(Get-WindowsArch)-"
+                foreach ($line in (Get-Content -LiteralPath $sumsPath -ErrorAction SilentlyContinue)) {
+                    $parts = $line.Trim() -split '\s+'
+                    if ($parts.Count -ge 2) {
+                        $fn = $parts[1].TrimStart('*')
+                        if ($fn.StartsWith($pfx) -and $fn.EndsWith('.zip')) {
+                            $assetName = $fn
+                            break
+                        }
+                    }
+                }
+            } catch {
+            }
+            if (-not $assetName) {
+                $assetName = Resolve-WindowsAssetName -Version (Get-LatestVersionTag)
+            }
+        } else {
+            $releaseTag = if ($TargetVersion.StartsWith('v')) { $TargetVersion } else { "v$TargetVersion" }
+            $assetName = Resolve-WindowsAssetName -Version $releaseTag
+            $baseRelease = "https://github.com/$($Script:UpstreamRepo)/releases/download/$releaseTag"
+            $sumsUrl = Format-DownloadUrl "$baseRelease/SHA256SUMS"
+        }
+
+        $zipUrl  = Format-DownloadUrl "$baseRelease/$assetName"
+        $zipPath = Join-Path $tempDir $assetName
+
+        Write-Info ((Select-Text '\u76ee\u6807\u7248\u672c' 'Target release') + ": $releaseTag (windows/$(Get-WindowsArch))")
         Write-Info ((Select-Text '\u4e0b\u8f7d\u5730\u5740' 'Download URL') + ": $zipUrl")
 
         Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
         try {
-            Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing
+            if (-not $sumsDownloaded) {
+                Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing
+            }
             if (-not (Test-AssetChecksum -ArchivePath $zipPath -AssetName $assetName -SumsPath $sumsPath)) {
                 Stop-WithError (Select-Text 'SHA-256 \u6821\u9a8c\u672a\u901a\u8fc7\uff0c\u5df2\u4e2d\u6b62\u5b89\u88c5' 'SHA-256 verification failed; aborting installation')
             }
@@ -415,7 +444,7 @@ function Install-EasyTierCore {
         Register-ShortcutAndPath
         Ensure-FirewallRule
 
-        Write-Ok "EasyTier $TargetVersion -> $($Script:BinDir)"
+        Write-Ok "EasyTier $releaseTag -> $($Script:BinDir)"
 
         if ($wasRunning) {
             Start-NodeService
@@ -959,7 +988,11 @@ switch ($cmd) {
     { $_ -in @('install', 'upgrade', 'update') } {
         Assert-Admin -ForwardArgs (@($cmd) + $subArgs)
         $ver = ''
-        if ($subArgs.Count -ge 2 -and $subArgs[0] -in @('--version', '-v')) { $ver = $subArgs[1] }
+        if ($subArgs -contains '--nightly') {
+            $ver = 'nightly'
+        } elseif ($subArgs.Count -ge 2 -and $subArgs[0] -in @('--version', '-v')) {
+            $ver = $subArgs[1]
+        }
         Install-EasyTierCore -TargetVersion $ver
     }
     'join-web'        { Assert-Admin -ForwardArgs (@($cmd) + $subArgs); Invoke-JoinWebCli -CliArgs $subArgs }

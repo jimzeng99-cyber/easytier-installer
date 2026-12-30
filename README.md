@@ -126,7 +126,7 @@ sudo et setup \
 | Command | Description / 功能说明 |
 | --- | --- |
 | `et` | Launch interactive console / 启动交互式控制台 |
-| `et install [--version v2.7.2]` | Install or upgrade official binaries / 安装或升级官方核心组件 |
+| `et install [--version v2.7.2 \| --nightly]` | Install Stable or Nightly binaries / 安装最新正式版或 Nightly 开发版 |
 | `et join-web --server <URI>` | Enroll node into ET-Web console / 一键接入 ET-Web 面板 |
 | `et setup [options]` | Generate multi-tunnel `config.toml` & start / 生成多隧道配置并启动 |
 | `et web [setup\|lock\|unlock\|status]` | Manage self-hosted ET-Web server (Linux/macOS) / 管理私有 ET-Web 面板 |
